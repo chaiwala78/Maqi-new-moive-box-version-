@@ -1,0 +1,119 @@
+<resources>
+    <string name="app_name">MaQi</string>
+    <string name="notification_channel_name">MaQi सूचनाएं</string>
+    <string name="notification_channel_description">नए रिलीज, अपडेट, सिफारिशों और घोषणाओं के लिए सूचनाएं</string>
+    <string name="default_web_client_id" translatable="false">682920398064-pqm5hvc77g4ck91t0ilp1ebdncidh805.apps.googleusercontent.com</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">होम</string>
+    <string name="nav_anime">एनीमे</string>
+    <string name="nav_watchlist">वॉचलिस्ट</string>
+    <string name="nav_profile">प्रोफ़ाइल</string>
+
+    <!-- Profile & Settings -->
+    <string name="title_appearance">दिखावट</string>
+    <string name="title_haptics">हैप्टिक्स</string>
+    <string name="section_app">ऐप</string>
+    <string name="section_support_community">सहायता एवं समुदाय</string>
+    <string name="title_user_guide">उपयोगकर्ता गाइड</string>
+    <string name="subtitle_user_guide">त्वरित शुरुआत मार्गदर्शिका</string>
+    <string name="title_join_telegram">टेलीग्राम से जुड़ें</string>
+    <string name="subtitle_join_telegram">अपडेट प्राप्त करें और चैट करें</string>
+    <string name="title_developers">डेवलपर्स</string>
+    <string name="subtitle_developers">MaQi के पीछे की टीम से मिलें</string>
+    <string name="title_terms">उपयोग की शर्तें</string>
+    <string name="subtitle_terms">कानूनी नियम एवं शर्तें</string>
+    <string name="title_privacy">गोपनीयता नीति</string>
+    <string name="subtitle_privacy">हम आपके डेटा की सुरक्षा कैसे करते हैं</string>
+    <string name="title_sign_out">साइन आउट</string>
+    <string name="title_sign_in">साइन इन</string>
+    <string name="watch_stats_title">आपके देखने के आंकड़े</string>
+    <string name="stat_anime">एनीमे</string>
+    <string name="stat_episodes">एपिसोड</string>
+    <string name="stat_hours">घंटे देखे</string>
+    <string name="watch_history_title">देखने का इतिहास</string>
+    <string name="no_watch_history">अभी कोई इतिहास नहीं है</string>
+    <string name="clear_history">इतिहास साफ़ करें</string>
+    <string name="resume_watching">पुनः शुरू करें</string>
+
+    <!-- Appearance & Display Preferences -->
+    <string name="appearance_title">दिखावट और थीम्स</string>
+    <string name="select_theme_palette">थीम पैलेट चुनें</string>
+    <string name="display_preferences">डिस्प्ले प्राथमिकताएं</string>
+    <string name="amoled_black">AMOLED ब्लैक</string>
+    <string name="amoled_black_desc">OLED के लिए शुद्ध काला बैकग्राउंड</string>
+    <string name="app_language">ऐप की भाषा</string>
+    <string name="device_language">डिवाइस की भाषा</string>
+    <string name="navigation_bar">बॉटम बार स्टाइल</string>
+    <string name="blur_transparency_mode">ब्लर और ग्लास इफ़ेक्ट</string>
+    <string name="blur_performance_toggle">बैकग्राउंड ब्लर और ग्लास बार</string>
+    <string name="show_labels">लेबल दिखाएं</string>
+    <string name="motion_transitions">गति और बदलाव</string>
+    <string name="anim_speed_transitions">एनिमेशन स्पीड</string>
+    <string name="select_app_language">ऐप की भाषा चुनें</string>
+    <string name="lang_english">English</string>
+    <string name="lang_hindi">हिन्दी (Hindi)</string>
+
+    <!-- Haptics Levels -->
+    <string name="haptic_off">बंद</string>
+    <string name="haptic_soft">हल्का</string>
+    <string name="haptic_medium">मध्यम</string>
+    <string name="haptic_strong">तीव्र</string>
+    <string name="haptic_off_desc">हैप्टिक्स बंद है</string>
+    <string name="haptic_soft_desc">हल्का, बैटरी-अनुकूल</string>
+    <string name="haptic_medium_desc">संतुलित, सिस्टम ऐप्स जैसा</string>
+    <string name="haptic_strong_desc">स्पष्ट और मजबूत</string>
+
+    <!-- Navigation Bar Modes -->
+    <string name="nav_mode_adaptive">एडेप्टिव</string>
+    <string name="nav_mode_always_expanded">हमेशा विस्तृत</string>
+    <string name="nav_mode_always_compact">हमेशा संक्षिप्त</string>
+    <string name="nav_mode_classic">क्लासिक</string>
+    <string name="glow_on">ग्लो चालू</string>
+    <string name="glow_off">ग्लो बंद</string>
+
+    <!-- Search -->
+    <string name="search_placeholder">एनीमे, पात्र, स्टूडियो खोजें...</string>
+    <string name="action_search">खोजें</string>
+    <string name="voice_search">आवाज़ से खोजें</string>
+    <string name="recent_searches">हाल की खोजें</string>
+    <string name="clear_all">साफ़ करें</string>
+    <string name="trending_searches">ट्रेंडिंग खोजें</string>
+    <string name="browse_by_genre">शैली के अनुसार खोजें</string>
+
+    <!-- Watchlist -->
+    <string name="my_watchlist">मेरी वॉचलिस्ट</string>
+    <string name="watchlist_empty">आपकी वॉचलिस्ट खाली है</string>
+    <string name="watchlist_empty_desc">अपनी सूची में जोड़ने के लिए एनीमे खोजें</string>
+    <string name="tab_movie">फ़िल्म</string>
+    <string name="tab_series">सीरीज़</string>
+    <string name="tab_anime">एनीमे</string>
+    <string name="watchlist_tab_movie">फ़िल्म</string>
+    <string name="watchlist_tab_series">सीरीज़</string>
+    <string name="watchlist_tab_anime">एनीमे</string>
+    <string name="watchlist_filter_pending">लंबित</string>
+    <string name="watchlist_filter_completed">पूर्ण</string>
+    <string name="status_pending">देख रहे हैं</string>
+    <string name="status_completed">पूरा हुआ</string>
+    <string name="btn_remove">हटाएं</string>
+    <string name="btn_cancel">रद्द करें</string>
+
+    <!-- Home & Discovery -->
+    <string name="top_airing">शीर्ष प्रसारित</string>
+    <string name="trending_now">अभी ट्रेंडिंग</string>
+    <string name="popular_anime">लोकप्रिय एनीमे</string>
+    <string name="upcoming_season">अगले सीजन में आने वाले</string>
+    <string name="continue_watching">देखना जारी रखें</string>
+    <string name="see_all">सभी देखें</string>
+    <string name="play_now">अभी देखें</string>
+    <string name="details">विवरण</string>
+    <string name="explore_catalog">कैटलॉग देखें</string>
+    <string name="filter">फ़िल्टर</string>
+    <string name="sort_by">क्रमबद्ध करें</string>
+    <string name="synopsis">सारांश</string>
+    <string name="episodes">एपिसोड</string>
+    <string name="characters_voice_actors">पात्र और आवाज़ कलाकार</string>
+    <string name="add_to_watchlist">वॉचलिस्ट में जोड़ें</string>
+    <string name="in_watchlist">वॉचलिस्ट में है</string>
+    <string name="share">साझा करें</string>
+</resources>

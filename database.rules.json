@@ -1,0 +1,41 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "app_config": {
+      ".read": true,
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')"
+    },
+    "configs": {
+      ".read": true,
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')",
+      "heroCarousel": {
+        ".read": true,
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')"
+      }
+    },
+    "app_bans": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')",
+      "$deviceId": {
+        ".read": true,
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')"
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "telemetry_edge": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')",
+      "devices": {
+        ".indexOn": ["lastActiveTimestamp", "isGuest", "appVersion"],
+        "$deviceId": {
+          ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'jojo219884@gmail.com' || auth.token.email == 'aabito986f@gmail.com' || auth.token.email == 'chaiwala78@gmail.com' || auth.token.email == 'chaiwala@gmail.com')",
+          ".write": "newData.hasChildren(['deviceId', 'isGuest', 'lastActiveTimestamp']) && newData.child('deviceId').val() === $deviceId"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+com/example/MaQiApplication.class
+com/maqi/app/MaQiApplication.class
+com/example/MainActivity.class
+com/maqi/app/MainActivity.class
+com/example/data/notification/MaQiFirebaseMessagingService.class

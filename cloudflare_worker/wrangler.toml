@@ -1,0 +1,21 @@
+name = "maqi-stream-worker"
+main = "worker.js"
+compatibility_date = "2024-09-01"
+
+# KV Namespace Binding for dynamic streaming servers, home sections, and embed configs:
+[[kv_namespaces]]
+binding = "STREAMMAX_KV"
+id = "<your_STREAMMAX_KV_id>"
+
+# Optional Secondary Alias for backwards compatibility:
+# [[kv_namespaces]]
+# binding = "MAQI_KV"
+# id = "<your_STREAMMAX_KV_id>"
+
+# Deployment Commands:
+# 1. wrangler login
+# 2. wrangler kv:namespace create STREAMMAX_KV
+#    (Copy the returned id into id above)
+# 3. wrangler secret put TMDB_API_KEY
+# 4. wrangler secret put APP_SECURITY_KEY  (Optional, defaults to maqi_sec_786_auth_gate_v1)
+# 5. wrangler deploy

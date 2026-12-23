@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+
+    <!-- Android 12+ System Startup Splash Screen Theme -->
+    <style name="Theme.App.Starting" parent="Theme.SplashScreen">
+        <!-- Dark/black background -->
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <!-- Existing MaQi logo centered -->
+        <item name="windowSplashScreenAnimatedIcon">@drawable/maqi_icon_mark</item>
+        <!-- Post-splash screen theme to switch to when ready -->
+        <item name="postSplashScreenTheme">@style/Theme.MyApplication</item>
+    </style>
+</resources>

@@ -1,0 +1,374 @@
+import { useEffect, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  Activity,
+  UserCheck,
+  UserX,
+  Smartphone,
+  ShieldAlert,
+  Download,
+  Megaphone,
+  RefreshCw,
+  ArrowUpRight,
+  Sparkles,
+  Rows3,
+  Server,
+  Bell,
+  Users,
+  SlidersHorizontal,
+  Database,
+  Clock,
+} from "lucide-react";
+import { toast } from "sonner";
+import { PageHeader, Poster, Ready, Tag } from "@/components/admin/kit";
+import { Button } from "@/components/ui/button";
+import { changedKeys, useAdmin } from "@/services/store";
+import {
+  REMOTE_CONFIG_DEFAULTS,
+  type AppUpdateConfig,
+  type RemoteConfig,
+} from "@/services/remote-config";
+import {
+  auth,
+  fetchDeviceTelemetryStats,
+  loadAppUpdateConfig,
+  loadLiveRemoteConfig,
+  loginWithGoogle,
+  publishLiveRemoteConfig,
+  type DeviceTelemetryStats,
+} from "@/lib/firebase";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Overview — MaQi Admin" },
+      { name: "description", content: "Status of MaQi sections, curated collections, banners and live telemetry." },
+      { property: "og:title", content: "Overview — MaQi Admin" },
+      { property: "og:description", content: "Status of MaQi sections, curated collections, banners and live telemetry." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
+  component: Overview,
+});
+
+function Overview() {
+  const s = useAdmin();
+  const [telemetry, setTelemetry] = useState<DeviceTelemetryStats | null>(null);
+  const [remoteCfg, setRemoteCfg] = useState<Partial<RemoteConfig> | null>(null);
+  const [otaCfg, setOtaCfg] = useState<AppUpdateConfig | null>(null);
+  const [togglingMaint, setTogglingMaint] = useState(false);
+
+  async function loadOverviewLive() {
+    const [telem, rc, ota] = await Promise.all([
+      fetchDeviceTelemetryStats().catch(() => null),
+      loadLiveRemoteConfig().catch(() => null),
+      loadAppUpdateConfig().catch(() => null),
+    ]);
+    if (telem) setTelemetry(telem);
+    if (rc) setRemoteCfg(rc);
+    if (ota) setOtaCfg(ota);
+  }
+
+  useEffect(() => {
+    void loadOverviewLive();
+  }, []);
+
+  async function handleQuickToggleMaintenance() {
+    if (!auth.currentUser) {
+      try {
+        await loginWithGoogle();
+      } catch (e: any) {
+        toast.error(e?.message || "Please sign in with Firebase Admin Google account first");
+        return;
+      }
+    }
+    setTogglingMaint(true);
+    try {
+      const merged: RemoteConfig = {
+        ...REMOTE_CONFIG_DEFAULTS,
+        ...(remoteCfg || {}),
+        maintenance_mode: !Boolean(remoteCfg?.maintenance_mode),
+      };
+      const res = await publishLiveRemoteConfig(merged);
+      if (res.firestoreUpdated || res.rtdbUpdated || res.remoteConfigApiUpdated) {
+        setRemoteCfg(merged);
+        toast.success(
+          merged.maintenance_mode
+            ? "Maintenance Mode ENABLED globally"
+            : "Maintenance Mode DISABLED — App live"
+        );
+      } else {
+        toast.error(res.apiError || "Failed to update maintenance state");
+      }
+    } finally {
+      setTogglingMaint(false);
+    }
+  }
+
+  const maintActive = Boolean(remoteCfg?.maintenance_mode);
+  const noticeActive = Boolean(remoteCfg?.announcement_enabled);
+
+  return (
+    <>
+      <PageHeader
+        title="Overview"
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void loadOverviewLive()}
+            className="h-8 gap-1.5 text-xs cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Sync Live
+          </Button>
+        }
+      />
+      <Ready>
+        {s.draft && (() => {
+          const d = s.draft;
+          const stats = [
+            { to: "/sections", label: "Curated Collections", value: d.curated.length, sub: `${d.curated.filter((c) => c.enabled !== false).length} active` },
+            { to: "/banners", label: "Hero banners", value: d.banners.filter((b) => b.enabled).length, sub: `of ${d.banners.length} active` },
+            { to: "/sections", label: "Home sections", value: d.sections.filter((x) => x.enabled).length, sub: `of ${d.sections.length} enabled` },
+            { to: "/providers", label: "Providers", value: d.providers.filter((p) => p.enabled).length, sub: `of ${d.providers.length} enabled` },
+          ] as const;
+          const pending = changedKeys(s).length;
+          const hero = d.banners.find((b) => b.enabled);
+
+          const quickLinks = [
+            { to: "/banners", label: "Hero Banners", sub: `${d.banners.filter((b) => b.enabled).length} active`, icon: Sparkles },
+            { to: "/sections", label: "Home & Curated", sub: `${d.curated.length} lists`, icon: Rows3 },
+            { to: "/providers", label: "Stream Sources", sub: `${d.providers.filter((p) => p.enabled).length} enabled`, icon: Server },
+            { to: "/notifications", label: "Push Broadcast", sub: "FCM all_users", icon: Bell },
+            { to: "/users", label: "Users & Devices", sub: `${telemetry?.totalDevices ?? 0} tracked`, icon: Users },
+            { to: "/analytics", label: "Guest & DAU", sub: `${telemetry?.activeTodayCount ?? 0} today`, icon: Activity },
+            { to: "/app-config", label: "App Config", sub: `v${otaCfg?.latest_version_name || "1.3"}`, icon: SlidersHorizontal },
+            { to: "/settings", label: "Systems", sub: "Rules & DB", icon: Database },
+          ] as const;
+
+          return (
+            <div className="space-y-6 pb-20">
+              {hero && (
+                <Link to="/banners" className="group relative block aspect-[16/9] overflow-hidden glass rounded-2xl md:aspect-[21/8]">
+                  {hero.imageUrl ? (
+                    <img src={hero.imageUrl} alt={hero.title} className="absolute inset-0 h-full w-full object-cover" />
+                  ) : (
+                    <Poster imageKey={hero.imageKey} title={hero.title} className="absolute inset-0 aspect-auto h-full w-full rounded-none" />
+                  )}
+                  <div className="scrim-bottom absolute inset-0" />
+                  <div className="absolute bottom-0 p-4">
+                    <p className="eyebrow">Current lead banner</p>
+                    <p className="font-display text-2xl font-semibold">{hero.title}</p>
+                    <p className="text-sm text-muted-foreground">{hero.tagline}</p>
+                  </div>
+                </Link>
+              )}
+
+              {/* LIVE GUEST / DAU TELEMETRY STRIP */}
+              <Link
+                to="/analytics"
+                className="block glass rounded-2xl border border-border/60 p-4 hover:border-primary/40 transition"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-5 text-xs">
+                    <span className="flex items-center gap-1.5">
+                      <Smartphone className="h-4 w-4 text-indigo-400" />
+                      <strong className="font-mono text-sm">{telemetry?.totalDevices ?? "—"}</strong>{" "}
+                      <span className="text-muted-foreground">Devices</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <UserX className="h-4 w-4 text-amber-400" />
+                      <strong className="font-mono text-sm text-amber-400">
+                        {telemetry?.guestDevices ?? "—"}
+                      </strong>{" "}
+                      <span className="text-muted-foreground">
+                        Guest ({telemetry?.guestPercentage ?? 0}%)
+                      </span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <Activity className="h-4 w-4 text-emerald-400" />
+                      <strong className="font-mono text-sm text-emerald-400">
+                        {telemetry?.activeTodayCount ?? "—"}
+                      </strong>{" "}
+                      <span className="text-muted-foreground">Active 24h</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <UserCheck className="h-4 w-4 text-blue-400" />
+                      <strong className="font-mono text-sm">
+                        {telemetry?.registeredAccountsCount ?? "—"}
+                      </strong>{" "}
+                      <span className="text-muted-foreground">Accounts</span>
+                    </span>
+                  </div>
+                  <span className="text-xs font-semibold text-primary">Live Telemetry &rarr;</span>
+                </div>
+              </Link>
+
+              {/* QUICK APP CONTROLS (1-TAP MAINTENANCE, OTA UPDATE, NOTICE) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="glass rounded-2xl border border-border/60 p-4 flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <ShieldAlert className={`h-4 w-4 ${maintActive ? "text-red-400" : "text-emerald-400"}`} />
+                        Maintenance Lock
+                      </p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">
+                        {maintActive
+                          ? remoteCfg?.maintenance_message || "App locked for maintenance"
+                          : "App is live and streaming normally"}
+                      </p>
+                    </div>
+                    <Tag tone={maintActive ? "warning" : "success"}>
+                      {maintActive ? "Locked" : "Live"}
+                    </Tag>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={maintActive ? "default" : "outline"}
+                    disabled={togglingMaint}
+                    onClick={() => void handleQuickToggleMaintenance()}
+                    className="w-full h-8 text-xs cursor-pointer"
+                  >
+                    {togglingMaint
+                      ? "Updating..."
+                      : maintActive
+                      ? "Disable Maintenance Mode"
+                      : "Enable Maintenance Lock"}
+                  </Button>
+                </div>
+
+                <Link
+                  to="/app-config"
+                  className="glass rounded-2xl border border-border/60 p-4 flex flex-col justify-between gap-3 hover:border-primary/40 transition"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <Download className="h-4 w-4 text-blue-400" />
+                        In-App OTA Update
+                      </p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 font-mono">
+                        v{otaCfg?.latest_version_name || "1.3"} (code {otaCfg?.latest_version_code ?? 4})
+                      </p>
+                    </div>
+                    <Tag tone={otaCfg?.force_update ? "warning" : "muted"}>
+                      {otaCfg?.force_update ? "Forced" : "Optional"}
+                    </Tag>
+                  </div>
+                  <span className="text-[11px] text-primary font-semibold flex items-center justify-between">
+                    <span>Configure OTA</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </span>
+                </Link>
+
+                <Link
+                  to="/app-config"
+                  className="glass rounded-2xl border border-border/60 p-4 flex flex-col justify-between gap-3 hover:border-primary/40 transition"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <Megaphone className="h-4 w-4 text-amber-400" />
+                        In-App Popup Notice
+                      </p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                        {remoteCfg?.announcement_title || "No active announcement"}
+                      </p>
+                    </div>
+                    <Tag tone={noticeActive ? "primary" : "muted"}>
+                      {noticeActive ? "Active" : "Hidden"}
+                    </Tag>
+                  </div>
+                  <span className="text-[11px] text-primary font-semibold flex items-center justify-between">
+                    <span>Edit Notice</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </span>
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-2 gap-px overflow-hidden glass rounded-2xl bg-border md:grid-cols-4">
+                {stats.map((x) => (
+                  <Link key={x.label} to={x.to} className="bg-background p-4 hover:bg-card">
+                    <p className="eyebrow">{x.label}</p>
+                    <p className="mt-2 font-display text-3xl font-semibold">{x.value}</p>
+                    <p className="text-xs text-muted-foreground">{x.sub}</p>
+                  </Link>
+                ))}
+              </div>
+
+              {/* QUICK TOOLS GRID */}
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Quick Navigation
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {quickLinks.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.label}
+                        to={item.to}
+                        className="glass rounded-xl border border-border/60 p-3 flex items-center justify-between gap-2 hover:border-primary/40 hover:bg-secondary/40 transition"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                            <Icon className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-foreground truncate">{item.label}</p>
+                            <p className="text-[10px] text-muted-foreground truncate font-mono">{item.sub}</p>
+                          </div>
+                        </div>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* RECENT ACTIVITY LOG */}
+              <div className="glass rounded-2xl border border-border/60 overflow-hidden">
+                <div className="px-4 py-3 border-b border-border/60 flex items-center justify-between">
+                  <span className="text-xs font-semibold flex items-center gap-2">
+                    <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+                    Recent Activity
+                  </span>
+                  <Link to="/settings" className="text-[11px] text-primary hover:underline">
+                    Full Audit Log &rarr;
+                  </Link>
+                </div>
+                {s.log.length === 0 ? (
+                  <div className="p-4 text-xs text-muted-foreground">
+                    {pending
+                      ? `${pending} area(s) have unpublished draft changes.`
+                      : "All sections synced live — no unpublished changes."}
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-border/60">
+                    {s.log.slice(0, 5).map((entry) => (
+                      <li key={entry.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-secondary font-mono text-[10px] uppercase font-semibold shrink-0">
+                            {entry.action}
+                          </span>
+                          <span className="text-foreground truncate">{entry.target}</span>
+                        </div>
+                        <time className="font-mono text-[10px] text-muted-foreground shrink-0">
+                          {new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        </time>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </Ready>
+    </>
+  );
+}
+

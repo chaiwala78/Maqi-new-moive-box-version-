@@ -1,0 +1,734 @@
+package com.example.ui.components
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.net.http.SslError
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.data.ads.AdBannerPlacement
+import com.example.data.ads.AdConfigManager
+import com.example.ui.theme.MazzardFontFamily
+import kotlinx.coroutines.delay
+
+/**
+ * Sandboxed Play Gate Dialog:
+ * 1) Shows a clean intro modal ("Unlock Free HD Streaming" / "{hours} Hours Ad-Free Pass").
+ * 2) On tap, opens an isolated sandboxed WebView with ZERO @JavascriptInterface,
+ *    no file/content access, silent APK downloads blocked, non-HTTP intents blocked,
+ *    live countdown progress bar, automatic fallback across Adsterra <-> Monetag on error,
+ *    and fail-open unlock button once countdown reaches 0 or loading fails.
+ */
+@Composable
+fun MaQiAdUnlockDialog(
+    onUnlocked: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val cfg by AdConfigManager.configState.collectAsState()
+    val themeColor = MaterialTheme.colorScheme.primary
+    val onThemeColor = MaterialTheme.colorScheme.onPrimary
+
+    var stage by remember { mutableStateOf(AdUnlockStage.INTRO) }
+    var activeUrl by remember { mutableStateOf<String?>(null) }
+    var attemptedUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var isPageLoading by remember { mutableStateOf(true) }
+    var remainingSeconds by remember(cfg.countdownSeconds) {
+        mutableIntStateOf(cfg.countdownSeconds.coerceIn(3, 30))
+    }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val formattedMessage = remember(cfg.gateMessage, cfg.unlockHours) {
+        cfg.gateMessage.replace("{hours}", cfg.unlockHours.coerceAtLeast(1).toString())
+    }
+
+    fun startAdSession(excludeUrl: String? = null) {
+        val nextUrl = AdConfigManager.pickDirectLinkUrl(context, excludeUrl = excludeUrl)
+        if (nextUrl == null) {
+            AdConfigManager.grantUnlockPass(context)
+            onUnlocked()
+            return
+        }
+        attemptedUrls = attemptedUrls + nextUrl
+        activeUrl = nextUrl
+        loadFailed = false
+        isPageLoading = true
+        stage = AdUnlockStage.VIEWING
+    }
+
+    fun tryFallbackOrFailOpen(failedUrl: String?) {
+        val backup = AdConfigManager.pickDirectLinkUrl(context, excludeUrl = failedUrl)
+        if (backup != null && backup !in attemptedUrls) {
+            attemptedUrls = attemptedUrls + backup
+            activeUrl = backup
+            loadFailed = false
+            isPageLoading = true
+        } else {
+            loadFailed = true
+            isPageLoading = false
+            remainingSeconds = 0
+        }
+    }
+
+    LaunchedEffect(stage) {
+        if (stage == AdUnlockStage.VIEWING) {
+            remainingSeconds = cfg.countdownSeconds.coerceIn(3, 30)
+            while (remainingSeconds > 0 && !loadFailed) {
+                delay(1000L)
+                remainingSeconds--
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+                webViewRef = null
+            }
+        }
+    }
+
+    if (stage == AdUnlockStage.INTRO) {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .testTag("ad_unlock_intro_dialog"),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF13131A)),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(themeColor.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LockOpen,
+                            contentDescription = "Unlock HD streaming",
+                            tint = themeColor,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = cfg.gateTitle,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = MazzardFontFamily,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (cfg.unlockHours > 0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF1E2A22))
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF00E676),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "${cfg.unlockHours} Hours Ad-Free Pass",
+                                color = Color(0xFF00E676),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    Text(
+                        text = formattedMessage,
+                        color = Color(0xFFB0B0B8),
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        fontFamily = MazzardFontFamily,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    Button(
+                        onClick = { startAdSession() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = themeColor,
+                            contentColor = onThemeColor
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("ad_unlock_continue_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Open Sponsor & Unlock (${cfg.countdownSeconds}s)",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("ad_unlock_cancel_button")
+                    ) {
+                        Text(
+                            text = "Not Now",
+                            color = Color(0xFF8E8E98),
+                            fontSize = 13.sp,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Dialog(
+            onDismissRequest = { /* Keep open until unlocked or explicit close icon */ },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0A0E))
+                    .testTag("ad_unlock_webview_dialog")
+            ) {
+                val totalSec = cfg.countdownSeconds.coerceIn(3, 30).toFloat()
+                val progress = ((totalSec - remainingSeconds) / totalSec).coerceIn(0f, 1f)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF13131A))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("ad_unlock_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close sponsor view",
+                            tint = Color.White
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (remainingSeconds > 0) {
+                                "Sponsor • Unlock in ${remainingSeconds}s"
+                            } else {
+                                "Ready to Unlock!"
+                            },
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MazzardFontFamily
+                        )
+                        Text(
+                            text = "Sandboxed view • ${cfg.unlockHours}h ad-free after unlock",
+                            color = Color(0xFF9A9AA5),
+                            fontSize = 11.sp,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
+
+                    if (remainingSeconds <= 0 || loadFailed) {
+                        Button(
+                            onClick = {
+                                AdConfigManager.grantUnlockPass(context)
+                                onUnlocked()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF00C853),
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("ad_unlock_ready_button")
+                        ) {
+                            Text(
+                                text = "Unlock & Play",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = if (remainingSeconds <= 0) Color(0xFF00E676) else themeColor,
+                    trackColor = Color(0xFF1F1F28)
+                )
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val urlToLoad = activeUrl
+                    if (loadFailed || urlToLoad == null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Sponsor page could not load right now.",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = MazzardFontFamily,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "You can retry or unlock streaming right away.",
+                                color = Color(0xFF9A9AA5),
+                                fontSize = 13.sp,
+                                fontFamily = MazzardFontFamily,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        attemptedUrls = emptySet()
+                                        startAdSession()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Retry", color = Color.White)
+                                }
+                                Button(
+                                    onClick = {
+                                        AdConfigManager.grantUnlockPass(context)
+                                        onUnlocked()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF00C853),
+                                        contentColor = Color.Black
+                                    ),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Unlock & Play", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        SandboxedAdWebView(
+                            url = urlToLoad,
+                            onWebViewCreated = { webViewRef = it },
+                            onPageStarted = { isPageLoading = true },
+                            onPageFinished = { isPageLoading = false },
+                            onMainFrameError = { failedUrl -> tryFallbackOrFailOpen(failedUrl) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        if (isPageLoading) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 20.dp),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = Color(0xCC13131A)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = themeColor,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Loading sponsor...",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontFamily = MazzardFontFamily
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class AdUnlockStage {
+    INTRO,
+    VIEWING
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun SandboxedAdWebView(
+    url: String,
+    onWebViewCreated: (WebView) -> Unit,
+    onPageStarted: () -> Unit,
+    onPageFinished: () -> Unit,
+    onMainFrameError: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(android.graphics.Color.BLACK)
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                // Strictly block silent APK / file downloads inside ad WebViews
+                setDownloadListener { _, _, _, _, _ -> }
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val reqUri = request?.url ?: return true
+                        val scheme = reqUri.scheme?.lowercase().orEmpty()
+                        // Block non-HTTP(S) schemes (intent://, market://, tel://, file://, etc.)
+                        return scheme != "https" && scheme != "http"
+                    }
+
+                    override fun onPageStarted(
+                        view: WebView?,
+                        startedUrl: String?,
+                        favicon: android.graphics.Bitmap?
+                    ) {
+                        onPageStarted()
+                    }
+
+                    override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                        onPageFinished()
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            onMainFrameError(request.url?.toString() ?: url)
+                        }
+                    }
+
+                    override fun onReceivedSslError(
+                        view: WebView?,
+                        handler: SslErrorHandler?,
+                        error: SslError?
+                    ) {
+                        handler?.cancel()
+                        onMainFrameError(error?.url ?: url)
+                    }
+                }
+                onWebViewCreated(this)
+                loadUrl(url)
+            }
+        },
+        update = { webView ->
+            if (webView.tag != url) {
+                webView.tag = url
+                webView.loadUrl(url)
+            }
+        },
+        modifier = modifier
+    )
+}
+
+/**
+ * Clean collapsible 320x50 banner slot for Home, Search, and Details screens.
+ * Supports either a Custom Sponsor image override (from Admin Panel) or sandboxed Adsterra HTML.
+ * Automatically collapses to 0dp when disabled or when no valid banner source exists.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun MaQiBannerAdSlot(
+    placement: AdBannerPlacement,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val cfg by AdConfigManager.configState.collectAsState()
+    val visible = remember(cfg, placement) { AdConfigManager.isBannerVisible(placement) }
+    var bannerFailed by remember(cfg.adsterraBannerHtml, cfg.customSponsorBannerImageUrl) {
+        mutableStateOf(false)
+    }
+
+    AnimatedVisibility(
+        visible = visible && !bannerFailed,
+        enter = expandVertically(),
+        exit = shrinkVertically(),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
+                .testTag("maqi_banner_ad_${placement.name.lowercase()}"),
+            contentAlignment = Alignment.Center
+        ) {
+            val sponsorImage = cfg.customSponsorBannerImageUrl.trim()
+            val sponsorClick = cfg.customSponsorBannerClickUrl.trim()
+
+            if (AdConfigManager.isValidHttpsUrl(sponsorImage)) {
+                AsyncImage(
+                    model = sponsorImage,
+                    contentDescription = "Sponsored banner",
+                    contentScale = ContentScale.Crop,
+                    onError = { bannerFailed = true },
+                    modifier = Modifier
+                        .size(width = 320.dp, height = 50.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF14141B))
+                        .clickable {
+                            if (AdConfigManager.isValidHttpsUrl(sponsorClick)) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(sponsorClick)).apply {
+                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                )
+            } else {
+                val htmlDoc = remember(cfg.adsterraBannerHtml) {
+                    """<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;width:320px;height:50px;}
+</style>
+</head>
+<body>${cfg.adsterraBannerHtml}</body>
+</html>"""
+                }
+                var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+                DisposableEffect(Unit) {
+                    onDispose {
+                        runCatching {
+                            webViewRef?.stopLoading()
+                            webViewRef?.destroy()
+                            webViewRef = null
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(width = 320.dp, height = 50.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF101016))
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                isVerticalScrollBarEnabled = false
+                                isHorizontalScrollBarEnabled = false
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    allowFileAccess = false
+                                    allowContentAccess = false
+                                    javaScriptCanOpenWindowsAutomatically = false
+                                    setSupportMultipleWindows(false)
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                }
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                setDownloadListener { _, _, _, _, _ -> }
+                                webChromeClient = WebChromeClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val reqUri = request?.url ?: return true
+                                        val scheme = reqUri.scheme?.lowercase().orEmpty()
+                                        if (scheme == "https") {
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, reqUri).apply {
+                                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        return true
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            bannerFailed = true
+                                        }
+                                    }
+                                }
+                                webViewRef = this
+                                tag = htmlDoc
+                                loadDataWithBaseURL("https://maqi.app/", htmlDoc, "text/html", "UTF-8", null)
+                            }
+                        },
+                        update = { webView ->
+                            if (webView.tag != htmlDoc) {
+                                webView.tag = htmlDoc
+                                webView.loadDataWithBaseURL("https://maqi.app/", htmlDoc, "text/html", "UTF-8", null)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}

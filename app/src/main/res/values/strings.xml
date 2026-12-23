@@ -1,0 +1,119 @@
+<resources>
+    <string name="app_name">MaQi</string>
+    <string name="notification_channel_name">MaQi Notifications</string>
+    <string name="notification_channel_description">Notifications for new releases, updates, recommendations and announcements</string>
+    <string name="default_web_client_id" translatable="false">682920398064-pqm5hvc77g4ck91t0ilp1ebdncidh805.apps.googleusercontent.com</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_anime">Anime</string>
+    <string name="nav_watchlist">Watchlist</string>
+    <string name="nav_profile">Profile</string>
+
+    <!-- Profile & Settings -->
+    <string name="title_appearance">Appearance</string>
+    <string name="title_haptics">Haptics</string>
+    <string name="section_app">App</string>
+    <string name="section_support_community">Support &amp; Community</string>
+    <string name="title_user_guide">User Guide</string>
+    <string name="subtitle_user_guide">Quick start manual</string>
+    <string name="title_join_telegram">Join Telegram</string>
+    <string name="subtitle_join_telegram">Get updates &amp; chat</string>
+    <string name="title_developers">Developers</string>
+    <string name="subtitle_developers">Meet the people behind MaQi</string>
+    <string name="title_terms">Terms of Use</string>
+    <string name="subtitle_terms">Legal terms and conditions</string>
+    <string name="title_privacy">Privacy Policy</string>
+    <string name="subtitle_privacy">How we protect your data</string>
+    <string name="title_sign_out">Sign out</string>
+    <string name="title_sign_in">Sign in</string>
+    <string name="watch_stats_title">Your Watch Stats</string>
+    <string name="stat_anime">Anime</string>
+    <string name="stat_episodes">Episodes</string>
+    <string name="stat_hours">Hours Watched</string>
+    <string name="watch_history_title">Watch History</string>
+    <string name="no_watch_history">No watch history yet</string>
+    <string name="clear_history">Clear History</string>
+    <string name="resume_watching">Resume</string>
+
+    <!-- Appearance & Display Preferences -->
+    <string name="appearance_title">Appearance &amp; Themes</string>
+    <string name="select_theme_palette">SELECT THEME PALETTE</string>
+    <string name="display_preferences">DISPLAY PREFERENCES</string>
+    <string name="amoled_black">AMOLED Black</string>
+    <string name="amoled_black_desc">Pure black background for OLED</string>
+    <string name="app_language">App Language</string>
+    <string name="device_language">Device language</string>
+    <string name="navigation_bar">Bottom Bar Style</string>
+    <string name="blur_transparency_mode">Blur &amp; Glass Effect</string>
+    <string name="blur_performance_toggle">Blur backgrounds &amp; glass bars</string>
+    <string name="show_labels">Show Labels</string>
+    <string name="motion_transitions">MOTION &amp; TRANSITIONS</string>
+    <string name="anim_speed_transitions">Animation Speed</string>
+    <string name="select_app_language">Select App Language</string>
+    <string name="lang_english">English</string>
+    <string name="lang_hindi">हिन्दी (Hindi)</string>
+
+    <!-- Haptics Levels -->
+    <string name="haptic_off">Off</string>
+    <string name="haptic_soft">Soft</string>
+    <string name="haptic_medium">Medium</string>
+    <string name="haptic_strong">Strong</string>
+    <string name="haptic_off_desc">Haptics disabled</string>
+    <string name="haptic_soft_desc">Subtle, battery-friendly</string>
+    <string name="haptic_medium_desc">Balanced, like system apps</string>
+    <string name="haptic_strong_desc">Crisp and pronounced</string>
+
+    <!-- Navigation Bar Modes -->
+    <string name="nav_mode_adaptive">Adaptive</string>
+    <string name="nav_mode_always_expanded">Always Expanded</string>
+    <string name="nav_mode_always_compact">Always Compact</string>
+    <string name="nav_mode_classic">Classic</string>
+    <string name="glow_on">Glow on</string>
+    <string name="glow_off">Glow off</string>
+
+    <!-- Search -->
+    <string name="search_placeholder">Search anime, characters, studios...</string>
+    <string name="action_search">Search</string>
+    <string name="voice_search">Voice Search</string>
+    <string name="recent_searches">Recent Searches</string>
+    <string name="clear_all">Clear</string>
+    <string name="trending_searches">Trending Searches</string>
+    <string name="browse_by_genre">Browse by Genre</string>
+
+    <!-- Watchlist -->
+    <string name="my_watchlist">My Watchlist</string>
+    <string name="watchlist_empty">Your watchlist is empty</string>
+    <string name="watchlist_empty_desc">Explore anime to add to your list</string>
+    <string name="tab_movie">Movie</string>
+    <string name="tab_series">Series</string>
+    <string name="tab_anime">Anime</string>
+    <string name="watchlist_tab_movie">Movie</string>
+    <string name="watchlist_tab_series">Series</string>
+    <string name="watchlist_tab_anime">Anime</string>
+    <string name="watchlist_filter_pending">Pending</string>
+    <string name="watchlist_filter_completed">Completed</string>
+    <string name="status_pending">Watching</string>
+    <string name="status_completed">Completed</string>
+    <string name="btn_remove">Remove</string>
+    <string name="btn_cancel">Cancel</string>
+
+    <!-- Home & Discovery -->
+    <string name="top_airing">Top Airing</string>
+    <string name="trending_now">Trending Now</string>
+    <string name="popular_anime">Popular Anime</string>
+    <string name="upcoming_season">Upcoming Next Season</string>
+    <string name="continue_watching">Continue Watching</string>
+    <string name="see_all">See All</string>
+    <string name="play_now">Play Now</string>
+    <string name="details">Details</string>
+    <string name="explore_catalog">Explore Catalog</string>
+    <string name="filter">Filter</string>
+    <string name="sort_by">Sort By</string>
+    <string name="synopsis">Synopsis</string>
+    <string name="episodes">Episodes</string>
+    <string name="characters_voice_actors">Characters &amp; Voice Actors</string>
+    <string name="add_to_watchlist">Add to Watchlist</string>
+    <string name="in_watchlist">In Watchlist</string>
+    <string name="share">Share</string>
+</resources>

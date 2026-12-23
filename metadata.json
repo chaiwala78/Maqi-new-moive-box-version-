@@ -1,0 +1,8 @@
+{
+  "name": "MaQi",
+  "description": "Your World of Entertainment. Movies, Web Series, and Anime all in one place.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

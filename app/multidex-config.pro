@@ -1,0 +1,5 @@
+-keep class com.example.MaQiApplication { *; }
+-keep class com.maqi.app.MaQiApplication { *; }
+-keep class com.example.MainActivity { *; }
+-keep class com.example.** { *; }
+-keep class com.maqi.app.** { *; }

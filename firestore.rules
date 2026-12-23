@@ -1,0 +1,116 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email.lower() == 'jojo219884@gmail.com' ||
+          request.auth.token.email.lower() == 'aabito986f@gmail.com' ||
+          request.auth.token.email.lower() == 'chaiwala78@gmail.com' ||
+          request.auth.token.email.lower() == 'chaiwala@gmail.com'
+        );
+    }
+
+    // 1. App configuration, kill switches, social links, failover, and OTA update metadata
+    match /app_config/{doc} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /configs/{doc} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 2. Content & stream URL overrides / DMCA takedown / pinned titles
+    match /content_overrides/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 3. Broadcast push notifications & scheduled push queue
+    match /broadcast_notifications/{id} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /scheduled_notifications/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // 4. Device ban / blocklist (single-doc lookup for Android enforcement; list/write admin only)
+    match /banned_devices/{deviceId} {
+      allow get: if true;
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    // 5. Broken stream reports & user content requests inbox
+    match /user_reports/{id} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasAll(['kind', 'title', 'status', 'createdAt'])
+        && request.resource.data.keys().size() <= 14
+        && (request.resource.data.kind == 'broken_stream' || request.resource.data.kind == 'request')
+        && request.resource.data.status == 'pending'
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 1
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.createdAt is int;
+    }
+
+    // 6. Playback & extractor error logs (write-validated from Android; read/delete admin only)
+    match /playback_errors/{id} {
+      allow read, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasAll(['title', 'category', 'createdAt'])
+        && request.resource.data.keys().size() <= 14
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.category is string
+        && request.resource.data.category.size() <= 60
+        && request.resource.data.createdAt is int;
+    }
+
+    // 7. Search analytics & zero-result queries (write-validated from Android; read/delete admin only)
+    match /search_events/{id} {
+      allow read, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasAll(['query', 'resultCount', 'createdAt'])
+        && request.resource.data.keys().size() <= 10
+        && request.resource.data.query is string
+        && request.resource.data.query.size() >= 1
+        && request.resource.data.query.size() <= 120
+        && request.resource.data.resultCount is int
+        && request.resource.data.createdAt is int;
+    }
+
+    // 8. Guest & Signed-in device presence telemetry
+    match /app_devices/{deviceId} {
+      allow read, delete: if isAdmin();
+      allow create, update: if request.resource.data.deviceId == deviceId
+        && request.resource.data.isGuest is bool
+        && request.resource.data.appVersion is string
+        && request.resource.data.lastActiveTimestamp is int
+        && request.resource.data.keys().size() <= 14;
+    }
+
+    // 9. User profiles and ALL subcollections (watchlist, continue_watching)
+    match /users/{uid} {
+      allow read, write: if request.auth != null && (request.auth.uid == uid || isAdmin());
+
+      match /{subcollection=**} {
+        allow read, write: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      }
+    }
+
+    // 10. FCM Tokens
+    match /fcm_tokens/{token} {
+      allow create, update: if request.resource.data.keys().size() <= 12;
+      allow read, delete: if isAdmin();
+    }
+
+    // 11. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
