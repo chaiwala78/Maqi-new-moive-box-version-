@@ -74,15 +74,16 @@
   - `AnimeDetailsScreen.kt` — Keyed synopsis `remember` on `(anime.id, anime.displayTitle, anime.description)` to prevent stale synopsis leak across titles (e.g. Loki text leaking onto Naruto).
   - `AnimeViewModel.kt` / `SearchScreen.kt` — Fixed `"No Matches Found in Action"` by defaulting blank-query browse resets (`searchAnime("", null)` / Clear Filter) to `"Action"` instead of wiping `_searchResults` to `emptyList()`.
   - `data/moviebox/MovieBoxStreamBridge.kt` — Resolves MovieBox streams to `MOVIEBOX_DIRECT` player results.
-  - Key ready-but-underused MovieBox API: `fetchStaffSubjects(staffId)` (currently `HomeScreen` `onStarClick` falls back to keyword search instead of a real Actor/Director Filmography screen!).
-  - `data/extractor/*`: `CoreAlpha`, `CoreBeta`, `CoreDelta`, `CoreGamma`, `CoreOmega`, `DirectStreamResolver`, `StreamExtractor`, `WebViewExtractorEngine` (note: `addJavascriptInterface` exposed on untrusted embed pages).
+  - `fetchStaffSubjects(staffId)`: Already wired via `MainActivity.kt:1008` → `AnimeViewModel.kt:881, 1236` (`openStaffFilmography`, with page-1 keyword search fallback); note H5-only for now.
+  - `data/extractor/*`: `CoreAlpha`, `CoreBeta`, `CoreDelta`, `CoreGamma`, `CoreOmega`, `DirectStreamResolver`, `StreamExtractor`, `WebViewExtractorEngine` (note: `addJavascriptInterface` exposed on untrusted HTTP/HTTPS pages).
   - `data/downloader/*`: `DownloadManager`, `DownloadService` (foreground `dataSync`), `HlsDownloader` (byte-range resume + token refresh), `HlsParser`.
 - **Security (`data/security/AppSecurityUtil.kt`):** XOR/SHA-256 masked endpoints, runtime Frida/Xposed/debuggable tamper guard, `Proxy.NO_PROXY` in release, `network_security_config.xml` trusts system CAs only in release (note: `cleartextTrafficPermitted="true"` is currently global).
-- **Firebase & Auth:** Auth, Firestore, Remote Config, Messaging (FCM), Crashlytics, Analytics, Perf, App Check (Play Integrity), plus RTDB (`firebase-database`) used **only** for `configs/heroCarousel`!
-- **Firestore Rules (`firestore.rules`):** Strict default-deny. Open validated `create` on `user_reports`, `playback_errors`, `search_events`; public `read` on `app_config`, `configs`, `content_overrides`, `broadcast_notifications`; single-doc `get` on `banned_devices/{id}`; user-scoped `/users/{uid}/**`; admin email whitelist.
-- **Cloudflare Workers (`cloudflare_worker/`):**
-  - `moviebox-worker.js` — catalog/stream proxy + `/health`.
-  - `telemetry-worker.js` — HMAC-verified `/ping`, `/metrics`, `/health`, `DELETE /device/:id`.
+- **Firebase & Auth (`maqi-f2c36`):** Auth, Firestore, Remote Config, Messaging (FCM), Crashlytics, Analytics, Perf, App Check (Play Integrity). Programmatic init via `FirebaseOptions.Builder()` in `ProfileSyncManager.kt` / `CrashlyticsManager.kt` (no `google-services.json` in repo). RTDB (`firebase-database`) is still used by `ProfileSyncManager.kt:710-727, 788-808` (`users/{uid}`) — note `AnimeViewModel.listenToCustomConfigs()` (`:4245`, `configs/heroCarousel`) is currently private & uncalled.
+- **Firestore Rules (`firestore.rules`):** Strict default-deny. Open validated `create` on `user_reports`, `playback_errors`, `search_events`, plus open `create`/`update` on `app_devices` (legacy) and `fcm_tokens`; public `read` on `app_config`, `configs`, `content_overrides`, `broadcast_notifications`; single-doc `get` on `banned_devices/{id}`; user-scoped `/users/{uid}/**`; admin email whitelist.
+- **Cloudflare Workers (`cloudflare_worker/`, subdomain `*.jojo219884.workers.dev`, account `jojo219884@gmail.com`):**
+  - `maqi-moviebox` (`https://maqi-moviebox.jojo219884.workers.dev`) — `moviebox-worker.js` catalog/stream proxy + `/health` (used by `admin-web` `/api/moviebox`; Android mostly calls MovieBox directly).
+  - `edge-pulse-94m2k` (`https://edge-pulse-94m2k.jojo219884.workers.dev`) — `telemetry-worker.js` HMAC-verified `/ping`, `/metrics`, `/health`, `DELETE /device/:id` (D1 metrics).
+  - Note: `ANIME_DEPLOY_GUIDE.md` mentions an old `maqi-anime-edge` placeholder, not in active `WORKER_FLEET`.
 - **Admin Panel (`admin-web/`, live at `https://vlt-ops-237973.vercel.app`):**
   - Always build with `NODE_ENV=production npm --prefix admin-web run build` (avoids `jsxDEV` HTTP 500).
   - Routes: `/`, `/inbox`, `/overrides`, `/notifications`, `/app-config` (Ads & Monetization + OTA Update), `/sections`, `/banners`, `/providers`, `/tools`, `/edge-control`, `/security`, `/telemetry`, `/analytics`, `/users`, `/settings`.
@@ -121,3 +122,70 @@
 - **Container RAM Guard:** Before running `:app:assembleRelease`, check `ps -ef | grep java` and `free -m`; stop any orphaned `GradleDaemon`/`KotlinCompileDaemon` so ~10–11 GB is free.
 - **Reliable Release Build:** Single `nohup` run with `--no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseG1GC" --console=plain` (takes ~7.5 min), polled in short ~60s loops.
 - **Avoid unnecessary release builds** until the user finishes all queued `v1.6` changes!
+- **Signing quirk (`app/build.gradle.kts:71-75`):** Release build silently falls back to `debugConfig` unless `keystore.properties` exists **AND** `System.getenv("STORE_PASSWORD") != null`. Also `debug.keystore` is not committed in repo (generate fresh or supply existing one if updating a debug install in-place).
+- **MCP / Credentials handoff (2026-12-24):** User connects Cloudflare / Vercel via MCP plugins (loaded only on new conversation start). Release signing still requires `STORE_PASSWORD` and `KEY_PASSWORD` via secure prompt when building the final signed release APK. Never paste secrets in chat or commit them to this file.
+
+---
+
+## 7. Verified Full Codebase Audit & Action Plan (2026-12-24)
+> Repo is confirmed **private** by user; keystore/secret cleanup in git history is deferred until explicitly requested.
+
+### Step 1 — Critical Bugs & Data-Loss Fixes (Do FIRST)
+1. **Downloads premature delete (`ui/screens/DownloadsScreen.kt:82-121`):** `LaunchedEffect(allDbDownloads)` runs before `DownloadManager.restorePersistedDownloads()` finishes, deleting `PAUSED`/`QUEUED`/`FAILED` Room rows whose `state != "COMPLETED"`.
+2. **Downloads folder collision (`data/downloader/HlsDownloader.kt:131-134`, `DownloadManager.kt:648-650`):** `dirName` omits `animeId` and `language` (unlike `generateDownloadId()`), causing Hindi+English or same-prefix titles to overwrite/corrupt/delete each other.
+3. **DownloadService crashes & races (`data/downloader/DownloadService.kt`):**
+   - `:108-120, 300-357`: `stopSelf()` on empty queue / null action / failed notif without calling `startForeground()` (`ForegroundServiceDidNotStartInTimeException`).
+   - `:532`: `activeJobs.remove(downloadId)` without job identity check (rapid Pause→Resume evicts new job).
+   - `:230, 629`: notification Resume uses `PendingIntent.getService()` (blocked on Android 12–15 after `STOP_FOREGROUND_DETACH`).
+4. **Player bugs (`ui/player/NativePlayerScreen.kt`):**
+   - `:463-532`: `trackSelector` & `audioEnhanceProcessor` lack `remember(result.url)` key, reused across `ExoPlayer` recreations on episode/dub switches.
+   - `:3030-3037`: Error Retry resets position to `0`, doesn't clear `failedStreamLinkIds`/`selectedStreamLinkId`, and doesn't restore `result.headers`.
+   - `:898-902` (and `ShortTvReelsScreen.kt:249`): `ON_RESUME` calls `exoPlayer.play()` even if manually paused or errored.
+5. **AppOps overrides vanish after cold start (`data/ops/AppOpsManager.kt:72-73, 112-149`):** Saves `KEY_LAST_OVERRIDES_MS` without persisting `_overrides`, so DMCA hides & stream overrides disappear for 6h after restart.
+6. **Fake Forgot Password (`ui/screens/LoginScreen.kt:580-587`):** Shows fake success Toast without calling `ProfileSyncManager.sendPasswordReset(...)`.
+7. **Warm deep links / FCM intents dropped (`MainActivity.kt:236, 2177-2180`):** `LaunchedEffect(intent, intent?.data)` doesn't react to `setIntent()` in `onNewIntent()`.
+
+### Step 2 — High-Impact App, ViewModel, Sync & MovieBox Fixes
+- **ViewModel (`ui/viewmodel/AnimeViewModel.kt`):**
+  - `:2785-2814`: `NetworkCallback` leak (unregister in `onCleared()`).
+  - `:331, 386, 449, 3741, 3931`: Cancel previous in-flight jobs on rapid A→B navigation.
+  - `:104-110, 4074-4081`: MovieBox anime missing from `continueWatchingAnime` (`isAnim = false` hardcoded).
+  - `:4128-4156, 4196`: Series auto-marked `COMPLETED` after Ep 1 (`totalEpisodes = episodeNumber`).
+  - `:3719-3739` (+ `MainActivity.kt:1394-1399, 1488-1493`): `switchMovieBoxDub` double-fetches and reads wrong `_selectedAnimeDetails` from `AnimeWorkerDetailsScreen`.
+- **MovieBox (`data/moviebox/`):**
+  - `MovieBoxClient.kt:221-234`: Cross-domain cookie leak fallback; `:2132` sends `Authorization: Bearer` unconditionally.
+  - `MovieBoxMobileBff.kt:193-204`: Concurrent `401`/`441` `visitor-login` refresh thundering herd.
+  - `MovieBoxClient.kt:1627-1631` etc.: `se/ep -> 0/0` fallback can return wrong episode; `:2674-2682` missing `\r\n` header sanitization; `:237-253` `by lazy` `httpClient` init order disables cache if called before `init()`.
+  - `MovieBoxClient.kt:1213` & `MovieBoxMobileBff.kt:296, 353, 469, 518`: Empty `code=0` triggers unnecessary mirror/H5 retries.
+  - `MovieBoxStreamBridge.kt:61-63, 94, 114`: `isSeries` computed before `fetchDetail()`; MovieBox `Referer` sent to arbitrary override URLs.
+- **Sync, Room & Security:**
+  - `FirestoreUserDataSyncManager.kt:161-242, 321-347`: Unchunked `WriteBatch` fails >500 items; `:596-612` sign-out doesn't cancel in-flight jobs.
+  - `ProfileSyncManager.kt:655`: `loginWithGoogle()` overwrites cloud profile with guest defaults before `fetchProfileOnce()`; `:164-171` trusts `is_logged_in` pref when `currentUser == null`; `:343` `"display_name"` vs `"user_name"`; `:710-727` RTDB callbacks vs Firestore.
+  - `data/local/AnimeDatabase.kt:10, 27`: Room v5 has zero `Migration` objects (next schema bump will crash).
+  - `data/downloader/HlsDownloader.kt:460-485, 851-856, 1017-1019`: Mid-download token refresh broken; non-Range `isStreamHls()` OOM risk; encrypted/fMP4 HLS remote URIs.
+  - `data/extractor/WebViewExtractorEngine.kt:125-148`: JS bridge exposed on untrusted HTTP/HTTPS pages + mixed content.
+  - `data/AppUpdateService.kt:312, 527-534, 563-592`: Allows `http://`, OOM `readText()` fallback, no signing cert/SHA-256 check.
+- **UI & Build Polish:**
+  - `DownloadOptionsBottomSheet.kt:198, 317, 344-348, 832`: Fake 1080/720/480 rows on extraction error, IO-thread state write.
+  - Main-thread `File.exists()` in Compose (`DownloadsScreen`, `DownloadOptionsBottomSheet`, `AnimeDetailsScreen`, `AnimeWorkerDetailsScreen`).
+  - Duplicate Lazy key risks bypassing `DuplicateSafeLazyKeys` (`AnimeWorkerDetailsScreen`, `AnimeDetailsScreen`, `DownloadOptionsBottomSheet`, `NativePlayerScreen`, `HomeScreen`, `HomeMovieBoxTabsUI`).
+  - `MainActivity.kt:1077-1079, 1619, 1665, 1762-1764`: Double `URLDecoder.decode` / `+` handling.
+  - `ShortTvReelsScreen.kt`: Unbounded caches, missing `onRelease = { it.player = null }`, no resume/subtitle toggle/speed/report dialog.
+  - `DownloadsScreen.kt:146, 242`: "Auto-delete watched" toggle is persisted but never read.
+  - `SearchScreen.kt:798-818`: Re-animates rows to alpha `0f` on updates.
+
+### Step 3 — Admin Panel, Workers & Infra Mismatches
+- **Admin ↔ Android mismatch:** `admin-web` `/sections`, `/banners`, `/providers` write Firestore `configs/admin_panel`, which Android never reads.
+- **Notifications:** `admin-web` `sendBroadcastNotification` only writes Firestore doc (no FCM v1 sender; Android polls every 6h). `scheduled_notifications` has no cron/worker dispatcher.
+- **`admin-web/src/lib/server-auth.ts`:** `ephemeralSigningKey`, `/api/auth/claim` state, and rate-limit buckets are in-memory (reset on serverless cold start).
+- **`admin-web` minor bugs:** `APP_UPDATE_DEFAULTS` stale (`v1.3` / `code 4`), `unbanDeviceOrUser` sanitize mismatch (`firebase-ops.ts:206 vs 225`), full-collection reads for `.size` (use `getCountFromServer()`), `ADMIN_EMAILS.slice(0,3)` drops `chaiwala@gmail.com`, `store.ts` writes unread localStorage.
+- **`cloudflare_worker/`:** `wrangler.toml:2` sets `main = "worker.js"` (missing); no nonce replay protection in either worker; `moviebox-worker.js:858-890` `handleStreamProxy` lacks URL allowlist and forwards raw `Set-Cookie`; `server.cjs` stale (`v1.2`).
+- **`firestore.rules`:** Open-create spam/quota risk on `user_reports`, `playback_errors`, `search_events`, `app_devices`, `fcm_tokens`.
+- *(Note: repo security items — committed `.jks` keystores, default `APP_SECURITY_KEY`, `.gitignore` rules — deferred because repo is private.)*
+
+### Do NOT Break (Key Contracts & Constraints)
+- **`app/libs/material-icons-slim.jar`:** Verify any non-core icon exists in the slim jar before using.
+- **`strings.xml` & `values-hi/strings.xml`:** Keep 103/103 key parity.
+- **Worker HMAC contract:** Headers `X-Maqi-App-Token`, `X-Maqi-Ts`, `X-Maqi-Nonce` (hex `/^[a-f0-9]{8,64}$/i` for telemetry), `X-Maqi-Sig` (`${ts}:${nonce}:${METHOD}:${normalizedPath}`); block browser UAs / `Sec-Fetch-*`.
+- **Firestore / Remote Config exact paths & keys:** `app_config/global` (28 keys asserted by `admin-web/src/test/remote-config.test.ts`), `app_config/update`, `app_config/ads`, `content_overrides`, `banned_devices/{id}`, `user_reports`, `playback_errors`, `search_events`, `broadcast_notifications`.
+- **Android invariants:** `HomeViewModel` typealias, `MovieBoxCatalogBridge` ID namespace & dedup, `MovieBoxMobileBff` `x-tr-signature` & `isDecoyStream()`, `DuplicateSafeLazyKeys`, `ContinueWatchingActionSheet`, `onStarClick` → `openStaffFilmography`, `ReportRequestDialog` → `user_reports`, `MaQiAudioEnhanceProcessor`, `PipManager`, `AD_ID` manifest removals.
