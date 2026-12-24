@@ -543,10 +543,14 @@ fun SearchScreen(
                                     assetName = "empty_search.json",
                                     title = "No Matches Found in $activeGenre",
                                     message = "We couldn't find any web series under $activeGenre matching your criteria. Try selecting another category or clear filters!",
-                                    actionLabel = "Clear Filter",
+                                    actionLabel = if (activeGenre.equals("Action", ignoreCase = true)) "Retry" else "Clear Filter",
                                     onActionClick = {
                                         onQueryChange("")
-                                        onGenreSelect(null)
+                                        if (activeGenre.equals("Action", ignoreCase = true)) {
+                                            onRetry()
+                                        } else {
+                                            onGenreSelect("Action")
+                                        }
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -739,6 +743,9 @@ fun SearchScreen(
                             .weight(1f)
                     )
                 } else if (searchResults.isEmpty()) {
+                    var showRequestDialog by remember(searchQuery) { mutableStateOf(false) }
+                    val reqContext = androidx.compose.ui.platform.LocalContext.current
+
                     SearchZeroResultsView(
                         searchQuery = searchQuery,
                         spellSuggestion = spellSuggestion,
@@ -757,10 +764,22 @@ fun SearchScreen(
                             onQueryChange("")
                             onSearchSubmittedChange(false)
                         },
+                        onRequestTitle = { showRequestDialog = true },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                     )
+
+                    if (showRequestDialog) {
+                        com.example.ui.components.ReportRequestDialog(
+                            initialKind = "request",
+                            initialTitle = searchQuery.trim(),
+                            onDismiss = { showRequestDialog = false },
+                            onSubmitted = { msg ->
+                                android.widget.Toast.makeText(reqContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        )
+                    }
                 } else {
                     LazyColumn(
                         modifier = Modifier
@@ -770,7 +789,9 @@ fun SearchScreen(
                     ) {
                         itemsIndexed(
                             items = searchResults,
-                            key = { _, anime -> anime.id },
+                            key = { index, anime ->
+                                com.example.ui.components.DuplicateSafeLazyKeys.safeKey("search_res", anime.id, index)
+                            },
                             contentType = { _, _ -> "search_result_item" }
                         ) { index, anime ->
                             // Premium subtle fade-in and scale animation when search query executes

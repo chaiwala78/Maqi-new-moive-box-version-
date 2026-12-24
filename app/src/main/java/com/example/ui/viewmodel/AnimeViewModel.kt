@@ -2933,7 +2933,8 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun performSearch(query: String, genre: String?, contentType: String = "All") {
-        if (query.isBlank() && genre.isNullOrBlank()) {
+        val effectiveGenre = if (query.isBlank()) genre?.takeIf { it.isNotBlank() } ?: "Action" else genre
+        if (query.isBlank() && effectiveGenre.isNullOrBlank()) {
             _searchResults.value = if (isOffline.value) _trendingHome.value else emptyList()
             _isLoadingSearch.value = false
             _searchError.value = null
@@ -2949,9 +2950,10 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Browsing by genre chip on Search Screen (100% MovieBox filtered catalog + fallback search)
-        if (query.isBlank() && !genre.isNullOrBlank()) {
+        if (query.isBlank() && !effectiveGenre.isNullOrBlank()) {
+            val activeGenre = effectiveGenre
             try {
-                val cachedGenreItems = genreWebseriesCache[genre]
+                val cachedGenreItems = genreWebseriesCache[activeGenre]
                 if (!cachedGenreItems.isNullOrEmpty() &&
                     cachedGenreItems.all { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) }
                 ) {
@@ -2961,14 +2963,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val localMatches = _homeCategories.value.entries
-                    .filter { (shelfTitle, _) -> shelfTitle.contains(genre, ignoreCase = true) }
+                    .filter { (shelfTitle, _) -> shelfTitle.contains(activeGenre, ignoreCase = true) }
                     .flatMap { it.value } +
                     _homeCategories.value.values.flatten().filter { item ->
-                        item.genres?.any { it.contains(genre, ignoreCase = true) } == true
+                        item.genres?.any { it.contains(activeGenre, ignoreCase = true) } == true
                     }
 
                 val channelId = when {
-                    genre.equals("Animation", ignoreCase = true) -> 1006
+                    activeGenre.equals("Animation", ignoreCase = true) -> 1006
                     subjectType == com.example.data.moviebox.MovieBoxSubjectType.MOVIE -> 1
                     else -> 2
                 }
@@ -2976,7 +2978,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     channelId = channelId,
                     page = 1,
                     perPage = 24,
-                    genre = if (channelId == 1006) null else genre,
+                    genre = if (channelId == 1006) null else activeGenre,
                     sort = "ForYou"
                 ).getOrNull()?.first.orEmpty()
 
@@ -2984,20 +2986,20 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     catalogSubjects
                 } else {
                     com.example.data.moviebox.MovieBoxClient.search(
-                        keyword = genre,
+                        keyword = activeGenre,
                         subjectType = subjectType,
                         page = 1
                     ).getOrDefault(emptyList())
                 }
                 val mappedRemote = with(com.example.data.moviebox.MovieBoxCatalogBridge) {
-                    deduplicateSubjectsByBaseTitle(remoteGenre).map { it.toAnime(shelfHint = genre) }
+                    deduplicateSubjectsByBaseTitle(remoteGenre).map { it.toAnime(shelfHint = activeGenre) }
                 }
 
                 val merged = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
                     mappedRemote + localMatches
                 )
                 if (merged.isNotEmpty()) {
-                    genreWebseriesCache[genre] = merged
+                    genreWebseriesCache[activeGenre] = merged
                     _searchResults.value = merged
                 } else {
                     _searchResults.value = _trendingHome.value
@@ -3005,7 +3007,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error searching MovieBox genre $genre", e)
+                Loge("AnimeViewModel", "Error searching MovieBox genre $activeGenre", e)
                 _searchResults.value = _trendingHome.value
             } finally {
                 _isLoadingSearch.value = false
@@ -3033,12 +3035,21 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 result.fold(
                     onSuccess = { subjects ->
+                        val visible = subjects.filterNot { sub ->
+                            val typeKey = if (sub.isSeries) "tv" else "movie"
+                            com.example.data.ops.AppOpsManager.isContentHidden(sub.subjectId, typeKey)
+                        }
                         val mapped = with(com.example.data.moviebox.MovieBoxCatalogBridge) {
-                            deduplicateSubjectsByBaseTitle(subjects, preferredLanguage = explicitQueryLang)
+                            deduplicateSubjectsByBaseTitle(visible, preferredLanguage = explicitQueryLang)
                                 .map { it.toAnime(shelfHint = query) }
                         }
                         _searchResults.value = mapped
                         _searchError.value = null
+                        com.example.data.ops.AppOpsManager.logSearchEvent(
+                            query = query,
+                            resultCount = mapped.size,
+                            category = contentType
+                        )
                     },
                     onFailure = { err ->
                         Loge("AnimeViewModel", "Error searching MovieBox for '$query'", err)
@@ -3663,26 +3674,39 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     fun searchAnime(query: String, genre: String? = null) {
         val queryChanged = _searchQuery.value != query
         _searchQuery.value = query
-        _selectedGenre.value = genre
-        if (query.isBlank() && genre.isNullOrBlank()) {
-            _searchResults.value = emptyList()
-            _searchSuggestions.value = emptyList()
-            _isLoadingSearch.value = false
-            _isSearchSubmitted.value = false
-            _searchError.value = null
-        } else if (query.isBlank()) {
-            // Browsing by genre chip on default Search screen
+        if (query.isBlank()) {
+            // Default blank browse to "Action" to match SearchScreen's highlighted chip & header
+            val targetGenre = genre?.takeIf { it.isNotBlank() } ?: "Action"
+            _selectedGenre.value = targetGenre
             _searchSuggestions.value = emptyList()
             _isSearchSubmitted.value = false
-            _isLoadingSearch.value = true
-        } else if (queryChanged) {
-            // User is actively typing -> show live autocomplete suggestions until submitted
-            _isSearchSubmitted.value = false
-            _isLoadingSearch.value = false
             _searchError.value = null
-            val instant = buildLocalSearchSuggestions(query)
-            if (instant.isNotEmpty()) {
-                _searchSuggestions.value = instant
+            val cached = genreWebseriesCache[targetGenre]
+            if (!cached.isNullOrEmpty() &&
+                cached.all { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) }
+            ) {
+                _searchResults.value = cached
+                _isLoadingSearch.value = false
+            } else {
+                _isLoadingSearch.value = true
+                lastImmediateSearchKey = Triple("", targetGenre, _selectedContentType.value)
+                lastImmediateSearchTimeMs = System.currentTimeMillis()
+                immediateSearchJob?.cancel()
+                immediateSearchJob = viewModelScope.launch {
+                    performSearch("", targetGenre, _selectedContentType.value)
+                }
+            }
+        } else {
+            _selectedGenre.value = genre
+            if (queryChanged) {
+                // User is actively typing -> show live autocomplete suggestions until submitted
+                _isSearchSubmitted.value = false
+                _isLoadingSearch.value = false
+                _searchError.value = null
+                val instant = buildLocalSearchSuggestions(query)
+                if (instant.isNotEmpty()) {
+                    _searchSuggestions.value = instant
+                }
             }
         }
     }
@@ -4136,6 +4160,47 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteContinueWatching(animeId: Int) {
         viewModelScope.launch {
             repository.deleteContinueWatchingById(animeId)
+        }
+    }
+
+    fun markContinueWatchingAsWatched(cw: ContinueWatchingEntity) {
+        viewModelScope.launch {
+            val isMovieBox = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(cw.animeId)
+            val mbSubject = if (isMovieBox) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(cw.animeId) else null
+            val existingAnime = repository.getAnimeFromDatabase(cw.animeId)
+            val targetEpisode = cw.episodeNumber.coerceAtLeast(1)
+
+            if (existingAnime != null) {
+                repository.updateWatchlistStatus(cw.animeId, "COMPLETED")
+                if (existingAnime.episodeProgress < targetEpisode) {
+                    repository.updateWatchlistProgress(cw.animeId, targetEpisode)
+                }
+            } else {
+                val isMovie = cw.episodeTitle.contains("Movie", ignoreCase = true) ||
+                    cw.episodeTitle.contains("Film", ignoreCase = true) ||
+                    (mbSubject != null && !mbSubject.isSeries)
+                val resolvedType = when {
+                    isMovieBox -> if (mbSubject?.isSeries == true) "tv" else "movie"
+                    cw.isAnime || animeCatalogRepository.isWorkerAnime(cw.animeId) || cw.animeId < 10_000_000 -> "anime"
+                    isMovie -> "movie"
+                    else -> "tv"
+                }
+                val completedEntity = com.example.data.local.AnimeEntity(
+                    id = cw.animeId,
+                    title = cw.title.ifBlank { mbSubject?.title ?: "Title #${cw.animeId}" },
+                    coverImage = cw.coverImage.ifBlank { mbSubject?.posterUrl ?: "" },
+                    bannerImage = cw.bannerImage ?: mbSubject?.backdropUrl?.ifBlank { null },
+                    type = resolvedType,
+                    status = "COMPLETED",
+                    episodeProgress = targetEpisode,
+                    totalEpisodes = targetEpisode,
+                    score = 7.5
+                )
+                repository.saveToWatchlist(completedEntity)
+            }
+
+            repository.deleteContinueWatchingById(cw.animeId)
+            checkLocalWatchlistStatus(cw.animeId)
         }
     }
 

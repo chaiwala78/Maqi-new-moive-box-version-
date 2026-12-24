@@ -251,7 +251,7 @@ fun OfflineOverlay(
                             onClick = onOpenDownloads,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = primaryThemeColor,
-                                contentColor = Color.White
+                                contentColor = com.example.ui.theme.LocalOnThemeColor.current
                             ),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier

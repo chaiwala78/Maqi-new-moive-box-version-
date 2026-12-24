@@ -130,12 +130,22 @@ object ResilientDns : Dns {
         }
 
         val encoded = runCatching { URLEncoder.encode(hostname, "UTF-8") }.getOrDefault(hostname)
-        val endpoints = listOf(
-            "https://1.1.1.1/dns-query?name=$encoded&type=A",
-            "https://8.8.8.8/resolve?name=$encoded&type=A"
+        // Try direct IPv4 DoH FIRST (never depends on failing System DNS, matching v1.5.1),
+        // then direct IPv6 literals (for IPv6-only Indian 4G/5G), then hostname DoH (for NAT64).
+        val queries = listOf(
+            "https://1.1.1.1/dns-query?name=$encoded&type=A" to 1,
+            "https://8.8.8.8/resolve?name=$encoded&type=A" to 1,
+            "https://[2606:4700:4700::1111]/dns-query?name=$encoded&type=AAAA" to 28,
+            "https://[2001:4860:4860::8888]/resolve?name=$encoded&type=AAAA" to 28,
+            "https://cloudflare-dns.com/dns-query?name=$encoded&type=A" to 1,
+            "https://dns.google/resolve?name=$encoded&type=A" to 1,
+            "https://cloudflare-dns.com/dns-query?name=$encoded&type=AAAA" to 28,
+            "https://dns.google/resolve?name=$encoded&type=AAAA" to 28
         )
 
-        for (endpoint in endpoints) {
+        val resolvedAll = mutableListOf<InetAddress>()
+        for ((endpoint, recordType) in queries) {
+            if (resolvedAll.isNotEmpty() && recordType == 28) break
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -151,8 +161,9 @@ object ResilientDns : Dns {
                     val resolved = mutableListOf<InetAddress>()
                     for (i in 0 until answers.length()) {
                         val ans = answers.optJSONObject(i) ?: continue
-                        // Type 1 = A (IPv4)
-                        if (ans.optInt("type", 0) == 1) {
+                        // Type 1 = A (IPv4), Type 28 = AAAA (IPv6)
+                        val ansType = ans.optInt("type", 0)
+                        if (ansType == 1 || ansType == 28) {
                             val ip = ans.optString("data").trim()
                             if (ip.isNotBlank()) {
                                 runCatching { InetAddress.getByName(ip) }
@@ -163,9 +174,8 @@ object ResilientDns : Dns {
                         }
                     }
                     if (resolved.isNotEmpty()) {
-                        dohCache[hostname] = CachedDnsEntry(resolved, now + DOH_CACHE_TTL_MS)
-                        Log.d(TAG, "DoH resolved $hostname -> ${resolved.map { it.hostAddress }}")
-                        return resolved
+                        resolvedAll.addAll(resolved)
+                        break
                     }
                 }
             } catch (e: Exception) {
@@ -173,6 +183,12 @@ object ResilientDns : Dns {
             } finally {
                 runCatching { conn?.disconnect() }
             }
+        }
+        if (resolvedAll.isNotEmpty()) {
+            val distinct = resolvedAll.distinctBy { it.hostAddress }
+            dohCache[hostname] = CachedDnsEntry(distinct, now + DOH_CACHE_TTL_MS)
+            Log.d(TAG, "DoH resolved $hostname -> ${distinct.map { it.hostAddress }}")
+            return distinct
         }
         return emptyList()
     }

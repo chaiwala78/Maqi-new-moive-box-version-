@@ -17,6 +17,8 @@
     <string name="section_support_community">Support &amp; Community</string>
     <string name="title_user_guide">User Guide</string>
     <string name="subtitle_user_guide">Quick start manual</string>
+    <string name="title_request_content">Request Movie / Anime</string>
+    <string name="subtitle_request_content">Missing a title? Send a request</string>
     <string name="title_join_telegram">Join Telegram</string>
     <string name="subtitle_join_telegram">Get updates &amp; chat</string>
     <string name="title_developers">Developers</string>

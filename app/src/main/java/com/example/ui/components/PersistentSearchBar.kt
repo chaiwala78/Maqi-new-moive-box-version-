@@ -463,7 +463,7 @@ fun PersistentSearchBar(
                                 Text(
                                     text = "Search",
                                     fontFamily = MazzardFontFamily,
-                                    color = PureWhite,
+                                    color = com.example.ui.theme.LocalOnThemeColor.current,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.2.sp

@@ -208,7 +208,10 @@ fun DirectTrailerPlayerDialog(
                                         exoPlayer.prepare()
                                         exoPlayer.play()
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = themeColor)
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = themeColor,
+                                        contentColor = com.example.ui.theme.LocalOnThemeColor.current
+                                    )
                                 ) {
                                     Icon(
                                         imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,

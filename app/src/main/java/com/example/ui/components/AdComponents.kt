@@ -103,6 +103,7 @@ fun MaQiAdUnlockDialog(
     var attemptedUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loadFailed by remember { mutableStateOf(false) }
     var isPageLoading by remember { mutableStateOf(true) }
+    var hasPageLoaded by remember { mutableStateOf(false) }
     var remainingSeconds by remember(cfg.countdownSeconds) {
         mutableIntStateOf(cfg.countdownSeconds.coerceIn(3, 30))
     }
@@ -123,6 +124,7 @@ fun MaQiAdUnlockDialog(
         activeUrl = nextUrl
         loadFailed = false
         isPageLoading = true
+        hasPageLoaded = false
         stage = AdUnlockStage.VIEWING
     }
 
@@ -133,6 +135,7 @@ fun MaQiAdUnlockDialog(
             activeUrl = backup
             loadFailed = false
             isPageLoading = true
+            hasPageLoaded = false
         } else {
             loadFailed = true
             isPageLoading = false
@@ -140,9 +143,16 @@ fun MaQiAdUnlockDialog(
         }
     }
 
-    LaunchedEffect(stage) {
+    // Load-aware countdown: waits for onPageFinished (max 7s cap on slow 4G) before ticking down
+    // so Adsterra/Monetag redirect + tracking pixel reliably complete before Unlock appears.
+    LaunchedEffect(stage, activeUrl) {
         if (stage == AdUnlockStage.VIEWING) {
             remainingSeconds = cfg.countdownSeconds.coerceIn(3, 30)
+            var waitedMs = 0L
+            while (!hasPageLoaded && !loadFailed && waitedMs < 7000L) {
+                delay(250L)
+                waitedMs += 250L
+            }
             while (remainingSeconds > 0 && !loadFailed) {
                 delay(1000L)
                 remainingSeconds--
@@ -153,8 +163,11 @@ fun MaQiAdUnlockDialog(
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
-                webViewRef?.stopLoading()
-                webViewRef?.destroy()
+                webViewRef?.let { wv ->
+                    wv.stopLoading()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
                 webViewRef = null
             }
         }
@@ -324,10 +337,10 @@ fun MaQiAdUnlockDialog(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (remainingSeconds > 0) {
-                                "Sponsor • Unlock in ${remainingSeconds}s"
-                            } else {
-                                "Ready to Unlock!"
+                            text = when {
+                                remainingSeconds <= 0 -> "Ready to Unlock!"
+                                !hasPageLoaded && isPageLoading -> "Loading sponsor page..."
+                                else -> "Sponsor • Unlock in ${remainingSeconds}s"
                             },
                             color = Color.White,
                             fontSize = 14.sp,
@@ -438,7 +451,10 @@ fun MaQiAdUnlockDialog(
                             url = urlToLoad,
                             onWebViewCreated = { webViewRef = it },
                             onPageStarted = { isPageLoading = true },
-                            onPageFinished = { isPageLoading = false },
+                            onPageFinished = {
+                                isPageLoading = false
+                                hasPageLoaded = true
+                            },
                             onMainFrameError = { failedUrl -> tryFallbackOrFailOpen(failedUrl) },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -563,6 +579,7 @@ private fun SandboxedAdWebView(
                     }
                 }
                 onWebViewCreated(this)
+                tag = url
                 loadUrl(url)
             }
         },
@@ -592,6 +609,20 @@ fun MaQiBannerAdSlot(
     val visible = remember(cfg, placement) { AdConfigManager.isBannerVisible(placement) }
     var bannerFailed by remember(cfg.adsterraBannerHtml, cfg.customSponsorBannerImageUrl) {
         mutableStateOf(false)
+    }
+    var bannerRetryCount by remember(cfg.adsterraBannerHtml, cfg.customSponsorBannerImageUrl) {
+        mutableIntStateOf(0)
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && bannerFailed && bannerRetryCount < 3) {
+                bannerRetryCount++
+                bannerFailed = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     AnimatedVisibility(
@@ -650,8 +681,11 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;display:flex
                 DisposableEffect(Unit) {
                     onDispose {
                         runCatching {
-                            webViewRef?.stopLoading()
-                            webViewRef?.destroy()
+                            webViewRef?.let { wv ->
+                                wv.stopLoading()
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.destroy()
+                            }
                             webViewRef = null
                         }
                     }
@@ -716,13 +750,13 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;display:flex
                                 }
                                 webViewRef = this
                                 tag = htmlDoc
-                                loadDataWithBaseURL("https://maqi.app/", htmlDoc, "text/html", "UTF-8", null)
+                                loadDataWithBaseURL("https://ads-sandbox.invalid/", htmlDoc, "text/html", "UTF-8", null)
                             }
                         },
                         update = { webView ->
                             if (webView.tag != htmlDoc) {
                                 webView.tag = htmlDoc
-                                webView.loadDataWithBaseURL("https://maqi.app/", htmlDoc, "text/html", "UTF-8", null)
+                                webView.loadDataWithBaseURL("https://ads-sandbox.invalid/", htmlDoc, "text/html", "UTF-8", null)
                             }
                         },
                         modifier = Modifier.fillMaxSize()

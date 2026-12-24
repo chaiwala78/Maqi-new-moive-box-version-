@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -73,6 +74,9 @@ import com.example.data.local.ContinueWatchingEntity
 import com.example.data.model.Anime
 import com.example.ui.components.GlobalErrorView
 import com.example.ui.components.DownloadOptionsBottomSheet
+import com.example.ui.components.heroEntranceReveal
+import com.example.ui.components.heroStretchBanner
+import com.example.ui.components.rememberHeroStretchOverscroll
 import com.example.ui.components.MaQiDetailCollapsingTopBar
 import com.example.ui.components.MaQiRatingBadgeRow
 import com.example.ui.components.MaQiToaster
@@ -498,7 +502,7 @@ fun AnimeWorkerDetailsScreen(
         }
     }
 
-    val cleanDescription = remember(anime.description) {
+    val cleanDescription = remember(anime.id, anime.displayTitle, anime.description) {
         val raw = anime.description ?: ""
         val cleaned = raw.replace(Regex("<[^>]*>"), "")
             .replace("&quot;", "\"")
@@ -812,6 +816,11 @@ fun AnimeWorkerDetailsScreen(
                             reloadKey++
                             MaQiToaster.info("Switched to $srv")
                         },
+                        audioDubs = movieBoxDubs,
+                        selectedAudioDubSubjectId = anime.rawId.orEmpty(),
+                        onSelectAudioDub = if (onSelectDub != null) {
+                            { dub -> onSelectDub(dub) }
+                        } else null,
                         onBackClick = {
                             if (isFullscreen) {
                                 isFullscreen = false
@@ -909,6 +918,7 @@ fun AnimeWorkerDetailsScreen(
                             .fillMaxSize()
                             .verticalScroll(scrollState)
                             .padding(bottom = 76.dp)
+                            .heroEntranceReveal(delayMillis = 30, offsetYDp = 12.dp)
                     ) {
                         // 1. TITLE & INFO ROW
                         Row(
@@ -1504,6 +1514,20 @@ fun AnimeWorkerDetailsScreen(
         // DOWNLOAD OPTIONS BOTTOM SHEET (Section A)
         // ==========================================
         val cover = anime?.coverImage?.large ?: anime?.coverImage?.extraLarge ?: anime?.bannerImage
+        val workerBulkEpisodes = remember(anime?.id, activeEpisodes, selectedSeasonNumber, isMovie) {
+            if (isMovie || anime == null) {
+                emptyList()
+            } else {
+                activeEpisodes.map { epNum ->
+                    com.example.ui.components.BulkEpisodeItem(
+                        episodeNumber = epNum,
+                        seasonNumber = selectedSeasonNumber,
+                        title = "Episode $epNum",
+                        pageUrl = "tmdb://tv/${anime.id}/$selectedSeasonNumber/$epNum"
+                    )
+                }
+            }
+        }
         DownloadOptionsBottomSheet(
             visible = showDownloadOptionsSheet,
             onDismiss = { showDownloadOptionsSheet = false },
@@ -1516,7 +1540,10 @@ fun AnimeWorkerDetailsScreen(
             pageUrl = currentStreamUrl,
             currentServerName = selectedServer,
             isMovie = isMovie,
-            preExtractedResult = extractedResult
+            preExtractedResult = extractedResult,
+            episodeList = workerBulkEpisodes,
+            audioDubs = movieBoxDubs,
+            activeDubSubjectId = anime?.rawId.orEmpty()
         )
 
         // ==========================================
@@ -1654,11 +1681,14 @@ fun AnimeWorkerDetailsScreen(
                 dragHandle = null,
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
             ) {
+                val moreDetailsScroll = rememberScrollState()
+                val heroStretch = rememberHeroStretchOverscroll(isAtTop = { moreDetailsScroll.value == 0 })
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .fillMaxHeight(0.92f)
-                        .verticalScroll(rememberScrollState())
+                        .nestedScroll(heroStretch.nestedScrollConnection)
+                        .verticalScroll(moreDetailsScroll)
                         .padding(bottom = 36.dp)
                 ) {
                     // Header: "More details" and Close 'X' button
@@ -1704,6 +1734,7 @@ fun AnimeWorkerDetailsScreen(
                             modifier = Modifier
                                 .width(68.dp)
                                 .height(96.dp)
+                                .heroStretchBanner(heroStretch)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF222228))
                         ) {

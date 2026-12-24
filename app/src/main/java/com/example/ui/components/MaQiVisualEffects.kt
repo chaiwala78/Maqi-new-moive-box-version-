@@ -745,16 +745,15 @@ fun MaQiPosterPeekHost(
                                     if (customAdd != null) {
                                         customAdd(anime)
                                     } else {
-                                        val resolvedWatchlistType = if (isAnimeSection) {
-                                            "anime"
-                                        } else if (
-                                            anime.id >= 10_000_000 ||
+                                        val isMb = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime.id)
+                                        val mbResolved = if (isMb) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(anime.id) else null
+                                        val resolvedWatchlistType = when {
+                                            isAnimeSection -> "anime"
                                             anime.status.equals("movie", ignoreCase = true) ||
-                                            anime.type.equals("movie", ignoreCase = true)
-                                        ) {
-                                            "movie"
-                                        } else {
-                                            "tv"
+                                                anime.type.equals("movie", ignoreCase = true) -> "movie"
+                                            mbResolved != null -> if (mbResolved.isSeries) "tv" else "movie"
+                                            !isMb && anime.id >= 10_000_000 -> "movie"
+                                            else -> "tv"
                                         }
                                         val entity = com.example.data.local.AnimeEntity(
                                             id = anime.id,

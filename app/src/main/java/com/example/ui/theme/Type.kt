@@ -28,15 +28,10 @@ val MazzardBold = FontFamily(MazzardHBoldFont)
 val MazzardSemiBold = FontFamily(MazzardHSemiBoldFont)
 val MazzardMedium = FontFamily(MazzardHMediumFont)
 
-// Aesthetic clean geometric font for modern headings, card badges and UI labels
-val PlusJakartaSansFontFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold)
-)
-val BadgeFontFamily = PlusJakartaSansFontFamily
-val ModernGeometricFont = PlusJakartaSansFontFamily
+// Remapped to full multi-weight MazzardFontFamily (replaces single-weight thin plus_jakarta_sans.ttf)
+val PlusJakartaSansFontFamily = MazzardFontFamily
+val BadgeFontFamily = MazzardFontFamily
+val ModernGeometricFont = MazzardFontFamily
 
 // Material 3 Typography hierarchy consistent with modern geometric streaming design:
 val Typography = Typography(

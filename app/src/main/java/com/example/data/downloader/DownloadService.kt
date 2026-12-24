@@ -28,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -46,6 +47,8 @@ class DownloadService : Service() {
         const val ACTION_PAUSE_DOWNLOAD = "com.example.downloader.PAUSE"
         const val ACTION_RESUME_DOWNLOAD = "com.example.downloader.RESUME"
         const val ACTION_CANCEL_DOWNLOAD = "com.example.downloader.CANCEL"
+        const val ACTION_PROCESS_QUEUE = "com.example.downloader.PROCESS_QUEUE"
+        private const val MAX_CONCURRENT_DOWNLOADS = 1
 
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
         const val EXTRA_ANIME_ID = "extra_anime_id"
@@ -105,13 +108,22 @@ class DownloadService : Service() {
         if (action == null) {
             // Service restarted by Android OS after process kill: restore persisted queue safely
             DownloadManager.restorePersistedDownloads(applicationContext)
-            if (activeJobs.isEmpty()) {
+            if (activeJobs.isEmpty() && DownloadManager.peekQueuedCount() == 0) {
                 stopSelf()
             }
             return START_NOT_STICKY
         }
 
-        val downloadId = intent.getStringExtra(EXTRA_DOWNLOAD_ID) ?: return START_STICKY
+        if (action == ACTION_PROCESS_QUEUE) {
+            dispatchNextQueuedDownload()
+            return if (activeJobs.isNotEmpty() || DownloadManager.peekQueuedCount() > 0) START_STICKY else START_NOT_STICKY
+        }
+
+        val downloadId = intent.getStringExtra(EXTRA_DOWNLOAD_ID)
+        if (downloadId.isNullOrBlank()) {
+            dispatchNextQueuedDownload()
+            return if (activeJobs.isNotEmpty()) START_STICKY else START_NOT_STICKY
+        }
         Log.d(TAG, "DownloadService onStartCommand: action=$action, downloadId=$downloadId")
 
         when (action) {
@@ -137,8 +149,15 @@ class DownloadService : Service() {
                 val subtitlesJson = intent.getStringExtra(EXTRA_SUBTITLES_JSON) ?: existing?.subtitlesJson ?: ""
 
                 pauseFlags[downloadId] = false
+                if (activeJobs.size >= MAX_CONCURRENT_DOWNLOADS) {
+                    DownloadManager.updateProgress(downloadId) {
+                        it.copy(state = DownloadState.QUEUED, speedFormatted = "Queued")
+                    }
+                    DownloadManager.persistQueue(applicationContext)
+                    return START_STICKY
+                }
                 val startPercent = existing?.progressPercent ?: 0
-                startForegroundWithNotification(
+                val fgStarted = startForegroundWithNotification(
                     downloadId = downloadId,
                     animeTitle = animeTitle,
                     seasonNumber = seasonNumber,
@@ -149,6 +168,17 @@ class DownloadService : Service() {
                     speedFormatted = if (startPercent > 0) "Resuming..." else "Preparing...",
                     isPaused = false
                 )
+                if (!fgStarted) {
+                    DownloadManager.updateProgress(downloadId) {
+                        it.copy(state = DownloadState.PAUSED, speedFormatted = "Open app to resume")
+                    }
+                    DownloadManager.persistQueue(applicationContext)
+                    if (activeJobs.isEmpty()) {
+                        releaseLocks()
+                        stopSelf()
+                    }
+                    return START_NOT_STICKY
+                }
                 startDownloadJob(
                     downloadId = downloadId,
                     animeId = animeId,
@@ -179,24 +209,29 @@ class DownloadService : Service() {
                     DownloadManager.persistQueue(applicationContext)
 
                     if (activeJobs.isEmpty()) {
-                        releaseLocks()
-                        updateForegroundNotification(
-                            downloadId = downloadId,
-                            animeTitle = current.animeTitle,
-                            seasonNumber = current.seasonNumber,
-                            episodeNumber = current.episodeNumber,
-                            quality = current.quality,
-                            language = current.language,
-                            percent = current.progressPercent,
-                            speedFormatted = "Paused",
-                            isPaused = true
-                        )
-                        // Demote from foreground when all jobs are paused so Android doesn't hit FGS timeout
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                            stopForeground(STOP_FOREGROUND_DETACH)
+                        // Immediately advance queue if more episodes are waiting
+                        if (DownloadManager.peekQueuedCount() > 0) {
+                            dispatchNextQueuedDownload()
                         } else {
-                            @Suppress("DEPRECATION")
-                            stopForeground(false)
+                            releaseLocks()
+                            updateForegroundNotification(
+                                downloadId = downloadId,
+                                animeTitle = current.animeTitle,
+                                seasonNumber = current.seasonNumber,
+                                episodeNumber = current.episodeNumber,
+                                quality = current.quality,
+                                language = current.language,
+                                percent = current.progressPercent,
+                                speedFormatted = "Paused",
+                                isPaused = true
+                            )
+                            // Demote from foreground when all jobs are paused so Android doesn't hit FGS timeout
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                stopForeground(STOP_FOREGROUND_DETACH)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                stopForeground(false)
+                            }
                         }
                     }
                 }
@@ -211,9 +246,13 @@ class DownloadService : Service() {
                 DownloadManager.cancelDownload(applicationContext, downloadId, notifyService = false)
 
                 if (activeJobs.isEmpty()) {
-                    releaseLocks()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (DownloadManager.peekQueuedCount() > 0) {
+                        dispatchNextQueuedDownload()
+                    } else {
+                        releaseLocks()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -229,6 +268,91 @@ class DownloadService : Service() {
             DownloadManager.persistQueue(applicationContext)
         } else {
             super.onTaskRemoved(rootIntent)
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6h runtime limit on dataSync foreground services; pause gracefully instead of crashing!
+        Log.w(TAG, "Foreground service timeout reached (fgsType=$fgsType); pausing active downloads cleanly")
+        activeJobs.keys.toList().forEach { id ->
+            pauseFlags[id] = true
+            activeJobs.remove(id)?.cancel()
+            DownloadManager.updateProgress(id) {
+                it.copy(state = DownloadState.PAUSED, speedFormatted = "Paused (system limit)")
+            }
+        }
+        DownloadManager.persistQueue(applicationContext)
+        releaseLocks()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(false)
+        }
+        stopSelf(startId)
+    }
+
+    /**
+     * Immediately pulls and starts the next QUEUED episode in FIFO order whenever
+     * active download slots are free — keeping the foreground service alive with zero delay.
+     */
+    @Synchronized
+    private fun dispatchNextQueuedDownload() {
+        while (activeJobs.size < MAX_CONCURRENT_DOWNLOADS) {
+            val next = DownloadManager.popNextQueuedItem() ?: break
+            if (activeJobs[next.id]?.isActive == true) continue
+            pauseFlags[next.id] = false
+            val fgOk = startForegroundWithNotification(
+                downloadId = next.id,
+                animeTitle = next.animeTitle,
+                seasonNumber = next.seasonNumber,
+                episodeNumber = next.episodeNumber,
+                quality = next.quality,
+                language = next.language,
+                percent = next.progressPercent,
+                speedFormatted = if (next.progressPercent > 0) "Resuming..." else "Preparing...",
+                isPaused = false
+            )
+            if (!fgOk) {
+                DownloadManager.updateProgress(next.id) {
+                    it.copy(state = DownloadState.PAUSED, speedFormatted = "Open app to resume")
+                }
+                DownloadManager.persistQueue(applicationContext)
+                break
+            }
+            DownloadManager.updateProgress(next.id) {
+                it.copy(
+                    state = DownloadState.EXTRACTING,
+                    speedFormatted = if (next.progressPercent > 0) "Resuming..." else "Preparing...",
+                    errorTitle = null,
+                    errorMessage = null
+                )
+            }
+            startDownloadJob(
+                downloadId = next.id,
+                animeId = next.animeId,
+                animeTitle = next.animeTitle,
+                seasonNumber = next.seasonNumber,
+                episodeNumber = next.episodeNumber,
+                episodeTitle = next.episodeTitle,
+                thumbnail = next.thumbnail,
+                pageUrl = next.pageUrl,
+                quality = next.quality,
+                language = next.language,
+                directStreamUrl = next.directStreamUrl,
+                headersJson = next.headersJson,
+                subtitlesJson = next.subtitlesJson
+            )
+        }
+        if (activeJobs.isEmpty() && DownloadManager.peekQueuedCount() == 0) {
+            val hasPaused = DownloadManager.activeDownloads.value.values.any { it.state == DownloadState.PAUSED }
+            releaseLocks()
+            if (!hasPaused) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            }
         }
     }
 
@@ -274,6 +398,7 @@ class DownloadService : Service() {
                     directStreamUrl = directStreamUrl,
                     headersJson = headersJson,
                     subtitlesJson = subtitlesJson,
+                    animeId = animeId,
                     isPauseRequested = { pauseFlags[downloadId] == true },
                     onProgress = { downloadedSegments, totalSegments, bytes, totalBytes, speed ->
                         val percent = if (totalSegments > 0) (downloadedSegments * 100 / totalSegments).coerceIn(0, 99) else 0
@@ -368,23 +493,47 @@ class DownloadService : Service() {
                 } else {
                     Log.e(TAG, "Download failed for $downloadId: ${e.message}", e)
                     CrashlyticsManager.recordException(e, "download_failed_$downloadId")
-                    val friendlyError = AppErrorFormatter.fromThrowable(e, "download")
+                    val rawFriendly = AppErrorFormatter.fromThrowable(e, "download")
+                    val hasInternet = hasActiveInternetConnection()
+                    val (errTitle, errMessage) = if (
+                        hasInternet && rawFriendly.category == com.example.ui.components.AppErrorCategory.OFFLINE
+                    ) {
+                        val hostHint = Regex("([a-zA-Z0-9-]+\\.[a-zA-Z0-9.-]+)")
+                            .find(e.message.orEmpty())
+                            ?.value
+                            ?.takeIf { it.contains('.') && !it.startsWith("java.") && !it.startsWith("okhttp") }
+                        val reason = e.message?.take(110)?.trim().orEmpty()
+                        val msg = buildString {
+                            append("Server unreachable on current network")
+                            if (!hostHint.isNullOrBlank()) append(" ($hostHint)")
+                            append(". Tap Retry or switch network.")
+                            if (reason.isNotBlank() && !reason.equals(hostHint, ignoreCase = true)) {
+                                append(" [$reason]")
+                            }
+                        }
+                        "Server Unreachable" to msg
+                    } else {
+                        rawFriendly.title to rawFriendly.message
+                    }
 
                     DownloadManager.updateProgress(downloadId) {
                         it.copy(
                             state = DownloadState.FAILED,
-                            speedFormatted = friendlyError.title,
-                            errorTitle = friendlyError.title,
-                            errorMessage = friendlyError.message
+                            speedFormatted = errTitle,
+                            errorTitle = errTitle,
+                            errorMessage = errMessage
                         )
                     }
                     DownloadManager.persistQueue(applicationContext)
-                    showFailedNotification(animeTitle, episodeNumber, friendlyError.title, friendlyError.message)
-                    MaQiToaster.error("${friendlyError.title}: $animeTitle Ep $episodeNumber")
+                    showFailedNotification(animeTitle, episodeNumber, errTitle, errMessage)
+                    MaQiToaster.error("$errTitle: $animeTitle Ep $episodeNumber")
                 }
             } finally {
                 activeJobs.remove(downloadId)
-                if (activeJobs.isEmpty()) {
+                // Immediately dispatch next queued episode with zero delay before stopping foreground service
+                if (activeJobs.size < MAX_CONCURRENT_DOWNLOADS && DownloadManager.peekQueuedCount() > 0) {
+                    dispatchNextQueuedDownload()
+                } else if (activeJobs.isEmpty()) {
                     releaseLocks()
                     val hasPaused = DownloadManager.activeDownloads.value.values.any { it.state == DownloadState.PAUSED }
                     if (!hasPaused) {
@@ -410,12 +559,12 @@ class DownloadService : Service() {
         percent: Int,
         speedFormatted: String,
         isPaused: Boolean
-    ) {
+    ): Boolean {
         val notification = buildDownloadNotification(
             downloadId, animeTitle, seasonNumber, episodeNumber, quality, language, percent, speedFormatted, isPaused
         )
 
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -425,9 +574,11 @@ class DownloadService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed: ${e.message}")
             CrashlyticsManager.recordException(e, "download_start_foreground")
+            false
         }
     }
 
@@ -494,12 +645,14 @@ class DownloadService : Service() {
         )
 
         val activeCount = activeJobs.size.coerceAtLeast(1)
-        val titleLine = if (activeCount > 1 && !isPaused) {
-            "$animeTitle (+${activeCount - 1} more)"
-        } else {
-            animeTitle
+        val queuedRemaining = DownloadManager.peekQueuedCount()
+        val titleLine = when {
+            isPaused -> animeTitle
+            queuedRemaining > 0 -> "$animeTitle ($queuedRemaining queued)"
+            activeCount > 1 -> "$animeTitle (+${activeCount - 1} more)"
+            else -> animeTitle
         }
-        val subtext = "S${seasonNumber} E${String.format("%02d", episodeNumber)} • ${quality} • $language"
+        val subtext = "S${seasonNumber} E${String.format(Locale.US, "%02d", episodeNumber)} • ${quality} • $language"
         val progressText = if (isPaused) "Paused • $percent%" else "$percent% • $speedFormatted"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -536,7 +689,7 @@ class DownloadService : Service() {
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Download Complete")
-            .setContentText("$animeTitle S${seasonNumber} E${String.format("%02d", episodeNumber)} [$quality] is ready offline")
+            .setContentText("$animeTitle S${seasonNumber} E${String.format(Locale.US, "%02d", episodeNumber)} [$quality] is ready offline")
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
@@ -585,12 +738,26 @@ class DownloadService : Service() {
         }
     }
 
+    private fun hasActiveInternetConnection(): Boolean {
+        return try {
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return false
+            val activeNet = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(activeNet) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun acquireLocks() {
         try {
             if (wakeLock?.isHeld != true) {
-                wakeLock?.acquire(4 * 60 * 60 * 1000L) // 4 hour safety timeout
+                wakeLock?.acquire(4 * 60 * 60 * 1000L) // 4 hour safety timeout (works on Wi-Fi & Mobile Data)
             }
-            if (wifiLock?.isHeld != true) {
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val isOnWifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+            if (isOnWifi && wifiLock?.isHeld != true) {
                 wifiLock?.acquire()
             }
         } catch (_: Exception) {}

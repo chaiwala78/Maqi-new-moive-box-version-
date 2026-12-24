@@ -1119,9 +1119,10 @@ object MovieBoxClient {
 
     /**
      * Searches MovieBox catalog by keyword & type filter.
-     * Races India-reachable BFF mirrors (`h5-api.aoneroom.com`, `netfilm.world` with required
-     * `Origin: https://h5.aoneroom.com`) concurrently against `moviebox.ph` SSR so Indian 4G
-     * networks (where `moviebox.ph` is ISP-blocked) return in <1s without ever hanging.
+     * Primary: Official MovieBox Android Mobile BFF (`POST /wefeed-mobile-bff/subject-api/search/v2`
+     * with auto-refreshed `visitor-login` guest token) — works directly on Indian 4G/Wi-Fi in ~1s
+     * and returns the exact same catalog (`Loki`, `Naruto: Shippuden`, `[Hindi]` dubs) as the official app.
+     * Fallback: Races H5API BFF mirrors against `moviebox.ph` SSR only if Mobile BFF fails.
      */
     suspend fun search(
         keyword: String,
@@ -1140,6 +1141,19 @@ object MovieBoxClient {
             }
         }
 
+        val queryNorm = normalizeSearchTitle(cleanQuery)
+        val rankNorm = normalizeSearchTitle(collapseRepeatedTrailingChars(cleanQuery).ifBlank { cleanQuery })
+
+        fun rankResults(items: List<MovieBoxSubject>): List<MovieBoxSubject> {
+            return items
+                .mapIndexed { idx, item ->
+                    val s = maxOf(scoreSearchMatch(queryNorm, item.title), scoreSearchMatch(rankNorm, item.title))
+                    Triple(item, s, idx)
+                }
+                .sortedWith(compareByDescending<Triple<MovieBoxSubject, Int, Int>> { it.second }.thenBy { it.third })
+                .map { it.first }
+        }
+
         if (engineMode == MovieBoxEngineMode.CUSTOM_FASTAPI) {
             val base = customFastApiUrl.ifBlank { DEFAULT_FASTAPI_URL }
             val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
@@ -1149,114 +1163,261 @@ object MovieBoxClient {
             return@withContext Result.success(applySubjectTypeFilter(allItems))
         }
 
-        val payload = JSONObject().apply {
-            put("keyword", cleanQuery)
-            put("page", page)
-            put("perPage", perPage)
-            put("subjectType", subjectType.code)
-        }.toString()
-
-        val raceResult = withTimeoutOrNull(10_000L) {
-            coroutineScope {
-                val channel = Channel<SearchRaceOutcome>(capacity = 4)
-
-                // Racer 1: Nuxt SSR search (richest ranking when unblocked; auto-cancelled on Jio/Airtel if blocked)
-                val ssrJob = launch {
-                    val outcome = runCatching {
-                        val items = searchDirectViaNuxtSsrCancellable(cleanQuery, page)
-                        SearchRaceOutcome("ssr", items != null, items.orEmpty())
-                    }.getOrElse {
-                        SearchRaceOutcome("ssr", false, emptyList())
-                    }
-                    channel.trySend(outcome)
-                }
-
-                // Racer 2: Active Referer mirror H5API BFF (fast on Indian 4G)
-                val netfilmHost = primaryRefererHost()
-                val netfilmJob = launch {
-                    val outcome = runCatching {
-                        val items = if (netfilmHost.isNotBlank()) postH5ApiSearchCancellable(netfilmHost, payload) else null
-                        SearchRaceOutcome("netfilm", items != null, items.orEmpty())
-                    }.getOrElse {
-                        SearchRaceOutcome("netfilm", false, emptyList())
-                    }
-                    channel.trySend(outcome)
-                }
-
-                // Racer 3: Primary H5API BFF mirror
-                val h5ApiHost = primaryH5ApiHost()
-                val h5ApiJob = launch {
-                    val outcome = runCatching {
-                        val items = if (h5ApiHost.isNotBlank()) postH5ApiSearchCancellable(h5ApiHost, payload) else null
-                        SearchRaceOutcome("h5api", items != null, items.orEmpty())
-                    }.getOrElse {
-                        SearchRaceOutcome("h5api", false, emptyList())
-                    }
-                    channel.trySend(outcome)
-                }
-
-                var ssrDone = false
-                var anySucceeded = false
-                var bestSsr: List<MovieBoxSubject>? = null
-                var bestBff: List<MovieBoxSubject>? = null
-                var received = 0
-
-                try {
-                    while (received < 3) {
-                        val next = if (!bestBff.isNullOrEmpty() && !ssrDone) {
-                            // BFF already succeeded! Give SSR a tiny 550ms grace window for richer TV/anime ranking,
-                            // then return immediately if moviebox.ph is blackholed on Indian 4G.
-                            withTimeoutOrNull(550L) { channel.receive() } ?: break
-                        } else {
-                            channel.receive()
+        // 1. Primary: Official MovieBox Android Mobile BFF (`search/v2` with guest token)
+        val mobileTabId = when (subjectType) {
+            MovieBoxSubjectType.ALL -> "MovieTV"
+            MovieBoxSubjectType.MOVIE -> "Movie"
+            MovieBoxSubjectType.SERIES -> "TV"
+        }
+        val mobileResult = MovieBoxMobileBff.search(
+            keyword = cleanQuery,
+            tabId = mobileTabId,
+            page = page,
+            perPage = perPage.coerceIn(1, 20)
+        )
+        if (mobileResult.isSuccess) {
+            var mobileItems = applySubjectTypeFilter(mobileResult.getOrDefault(emptyList()))
+            if (page == 1 && mobileItems.none { maxOf(scoreSearchMatch(queryNorm, it.title), scoreSearchMatch(rankNorm, it.title)) >= 80 }) {
+                val collapsed = collapseRepeatedTrailingChars(cleanQuery)
+                val retryQuery = if (collapsed.isNotBlank() && !collapsed.equals(cleanQuery, ignoreCase = true) && collapsed.length >= 2) {
+                    collapsed
+                } else {
+                    fetchSearchSuggestions(cleanQuery)
+                        .firstOrNull { candidate ->
+                            val candNorm = normalizeSearchTitle(candidate)
+                            candNorm.isNotBlank() && candNorm != queryNorm &&
+                                !candidate.equals(cleanQuery, ignoreCase = true) &&
+                                hasTokenOverlap(queryNorm, candNorm)
                         }
-                        received++
-                        if (next.succeeded) anySucceeded = true
-
-                        if (next.source == "ssr") {
-                            ssrDone = true
-                            if (next.items.isNotEmpty()) {
-                                bestSsr = next.items
-                                break
-                            }
-                        } else if (next.items.isNotEmpty()) {
-                            if (bestBff == null) {
-                                bestBff = next.items
-                            }
-                            if (ssrDone) {
-                                break
-                            }
-                        }
-                    }
-                } finally {
-                    ssrJob.cancel()
-                    netfilmJob.cancel()
-                    h5ApiJob.cancel()
-                    channel.close()
+                        ?.replace(Regex("""\s*\[[^\]]+\]"""), "")
+                        ?.trim()
                 }
-
-                val merged = when {
-                    !bestSsr.isNullOrEmpty() -> {
+                if (!retryQuery.isNullOrBlank()) {
+                    val fbItems = MovieBoxMobileBff.search(
+                        keyword = retryQuery,
+                        tabId = mobileTabId,
+                        page = 1,
+                        perPage = perPage.coerceIn(1, 20)
+                    ).getOrNull()?.let { applySubjectTypeFilter(it) }.orEmpty()
+                    if (fbItems.isNotEmpty()) {
                         val seen = HashSet<String>()
-                        val out = mutableListOf<MovieBoxSubject>()
-                        (bestSsr + bestBff.orEmpty()).forEach { item ->
-                            if (seen.add(item.subjectId)) out.add(item)
+                        val merged = mutableListOf<MovieBoxSubject>()
+                        (fbItems + mobileItems).forEach { item ->
+                            val dedupKey = "${item.subjectId}:${normalizeSearchTitle(item.title)}"
+                            if (seen.add(dedupKey)) merged.add(item)
                         }
-                        out
+                        mobileItems = merged
                     }
-                    !bestBff.isNullOrEmpty() -> bestBff
-                    else -> null
                 }
+            }
+            if (mobileItems.isNotEmpty() || page > 1) {
+                return@withContext Result.success(rankResults(mobileItems))
+            }
+        }
 
-                when {
-                    merged != null -> Result.success(applySubjectTypeFilter(merged))
-                    anySucceeded -> Result.success(emptyList())
-                    else -> Result.failure(Exception("Search request failed. Please try again."))
+        // 2. Fallback: Race H5API BFF mirrors against `moviebox.ph` SSR
+        suspend fun runSearchRace(targetQuery: String): Pair<List<MovieBoxSubject>?, Boolean> {
+            val payload = JSONObject().apply {
+                put("keyword", targetQuery)
+                put("page", page)
+                put("perPage", perPage)
+                put("subjectType", subjectType.code)
+            }.toString()
+            val targetNorm = normalizeSearchTitle(targetQuery)
+
+            val outcome = withTimeoutOrNull(10_000L) {
+                coroutineScope {
+                    val channel = Channel<SearchRaceOutcome>(capacity = 4)
+
+                    // Racer 1: Nuxt SSR search (richest catalog — includes Loki & Naruto: Shippuden series
+                    // which h5-api/netfilm BFF omit; auto-cancelled on Jio/Airtel if ISP-blocked)
+                    val ssrJob = launch {
+                        val res = runCatching {
+                            val items = searchDirectViaNuxtSsrCancellable(targetQuery, page)
+                            SearchRaceOutcome("ssr", items != null, items.orEmpty())
+                        }.getOrElse {
+                            SearchRaceOutcome("ssr", false, emptyList())
+                        }
+                        channel.trySend(res)
+                    }
+
+                    // Racer 2: Active Referer mirror H5API BFF (fast on Indian 4G)
+                    val netfilmHost = primaryRefererHost()
+                    val netfilmJob = launch {
+                        val res = runCatching {
+                            val items = if (netfilmHost.isNotBlank()) postH5ApiSearchCancellable(netfilmHost, payload) else null
+                            SearchRaceOutcome("netfilm", items != null, items.orEmpty())
+                        }.getOrElse {
+                            SearchRaceOutcome("netfilm", false, emptyList())
+                        }
+                        channel.trySend(res)
+                    }
+
+                    // Racer 3: Primary H5API BFF mirror
+                    val h5ApiHost = primaryH5ApiHost()
+                    val h5ApiJob = launch {
+                        val res = runCatching {
+                            val items = if (h5ApiHost.isNotBlank()) postH5ApiSearchCancellable(h5ApiHost, payload) else null
+                            SearchRaceOutcome("h5api", items != null, items.orEmpty())
+                        }.getOrElse {
+                            SearchRaceOutcome("h5api", false, emptyList())
+                        }
+                        channel.trySend(res)
+                    }
+
+                    var ssrDone = false
+                    var anySucceeded = false
+                    var bestSsr: List<MovieBoxSubject>? = null
+                    var bestBff: List<MovieBoxSubject>? = null
+                    var received = 0
+
+                    try {
+                        while (received < 3) {
+                            val next = if (!bestBff.isNullOrEmpty() && !ssrDone) {
+                                // Only cut SSR short quickly if BFF already returned an exact title match (score 100).
+                                // Otherwise (e.g. only "Project Loki" or "Naruto Shippuden: The Movie"), give SSR up to 4.8s
+                                // so exact series omitted by h5-api (Loki, Naruto: Shippuden) arrive cleanly.
+                                val bffHasExactMatch = bestBff.any { scoreSearchMatch(targetNorm, it.title) == 100 }
+                                val graceMs = if (bffHasExactMatch) 700L else 4800L
+                                withTimeoutOrNull(graceMs) { channel.receive() } ?: break
+                            } else {
+                                channel.receive()
+                            }
+                            received++
+                            if (next.succeeded) anySucceeded = true
+
+                            if (next.source == "ssr") {
+                                ssrDone = true
+                                if (next.items.isNotEmpty()) {
+                                    bestSsr = next.items
+                                    break
+                                }
+                            } else if (next.items.isNotEmpty()) {
+                                if (bestBff == null) {
+                                    bestBff = next.items
+                                }
+                                if (ssrDone) {
+                                    break
+                                }
+                            }
+                        }
+                    } finally {
+                        ssrJob.cancel()
+                        netfilmJob.cancel()
+                        h5ApiJob.cancel()
+                        channel.close()
+                    }
+
+                    val merged = when {
+                        !bestSsr.isNullOrEmpty() -> {
+                            val seen = HashSet<String>()
+                            val out = mutableListOf<MovieBoxSubject>()
+                            (bestSsr + bestBff.orEmpty()).forEach { item ->
+                                if (seen.add(item.subjectId)) out.add(item)
+                            }
+                            out
+                        }
+                        !bestBff.isNullOrEmpty() -> bestBff
+                        else -> null
+                    }
+                    merged to anySucceeded
+                }
+            }
+            return outcome ?: (null to false)
+        }
+
+        val (primaryMerged, primarySucceeded) = runSearchRace(cleanQuery)
+        var finalItems = primaryMerged?.let { applySubjectTypeFilter(it) }
+        var anySucceeded = primarySucceeded
+
+        // Typo fallback on page 1 (e.g. "lokii" -> "loki"): if results lack any strong match,
+        // retry once with collapsed repeated letters or top suggestion and merge ranked matches.
+        if (page == 1) {
+            val hasStrongHit = !finalItems.isNullOrEmpty() && finalItems.any { scoreSearchMatch(queryNorm, it.title) >= 80 }
+            if (!hasStrongHit) {
+                val collapsed = collapseRepeatedTrailingChars(cleanQuery)
+                val fallbackQuery = if (collapsed.isNotBlank() && !collapsed.equals(cleanQuery, ignoreCase = true) && collapsed.length >= 2) {
+                    collapsed
+                } else {
+                    fetchSearchSuggestions(cleanQuery)
+                        .firstOrNull { candidate ->
+                            val candNorm = normalizeSearchTitle(candidate)
+                            candNorm.isNotBlank() && candNorm != queryNorm &&
+                                !candidate.equals(cleanQuery, ignoreCase = true) &&
+                                hasTokenOverlap(queryNorm, candNorm)
+                        }
+                        ?.replace(Regex("""\s*\[[^\]]+\]"""), "")
+                        ?.trim()
+                }
+                if (!fallbackQuery.isNullOrBlank()) {
+                    val (fbMerged, fbOk) = runSearchRace(fallbackQuery)
+                    if (fbOk) anySucceeded = true
+                    if (!fbMerged.isNullOrEmpty()) {
+                        val fbFiltered = applySubjectTypeFilter(fbMerged)
+                        val seen = HashSet<String>()
+                        val combined = mutableListOf<MovieBoxSubject>()
+                        (fbFiltered + finalItems.orEmpty()).forEach { item ->
+                            if (seen.add(item.subjectId)) combined.add(item)
+                        }
+                        finalItems = combined
+                    }
                 }
             }
         }
 
-        raceResult ?: Result.failure(Exception("Search timed out. Check your internet connection."))
+        when {
+            finalItems != null -> Result.success(rankResults(finalItems))
+            anySucceeded -> Result.success(emptyList())
+            else -> Result.failure(Exception("Search request failed. Please try again."))
+        }
+    }
+
+    private fun normalizeSearchTitle(raw: String): String {
+        val withoutTags = raw.replace(Regex("""\[[^\]]+\]"""), " ")
+        val deAccented = java.text.Normalizer.normalize(withoutTags, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return deAccented.lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+    }
+
+    private fun collapseRepeatedTrailingChars(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.length < 3) return trimmed
+        // Collapse trailing duplicated letters ("lokii" -> "loki") and 3+ runs ("narutooo" -> "naruto")
+        return trimmed
+            .replace(Regex("""([a-zA-Z])\1{2,}"""), "$1")
+            .replace(Regex("""([a-zA-Z])\1$"""), "$1")
+    }
+
+    private fun hasTokenOverlap(queryNorm: String, candidateNorm: String): Boolean {
+        val qTokens = queryNorm.split(" ").filter { it.length >= 2 }
+        if (qTokens.isEmpty()) return false
+        return qTokens.any { qt ->
+            candidateNorm.contains(qt) || (qt.length >= 4 && candidateNorm.contains(qt.dropLast(1)))
+        }
+    }
+
+    private fun scoreSearchMatch(queryNorm: String, rawTitle: String): Int {
+        if (queryNorm.isBlank()) return 0
+        val titleNoSeason = normalizeSearchTitle(rawTitle)
+            .replace(Regex("""\bs\d+\s*(?:s\d+)?$"""), "")
+            .trim()
+        val titleNorm = normalizeSearchTitle(rawTitle)
+        if (titleNorm.isBlank()) return 0
+
+        if (titleNoSeason == queryNorm || titleNorm == queryNorm) return 100
+        if (titleNoSeason.startsWith("$queryNorm ") || titleNorm.startsWith("$queryNorm ")) return 92
+        val qTokens = queryNorm.split(" ").filter { it.length >= 2 }
+        if (qTokens.isNotEmpty()) {
+            val tTokens = titleNorm.split(" ").toSet()
+            val allExactTokens = qTokens.all { it in tTokens }
+            if (allExactTokens) return if (qTokens.size >= 2) 90 else 85
+            if (titleNorm.contains(queryNorm)) return 80
+            val matched = qTokens.count { it in tTokens || titleNorm.contains(it) }
+            if (matched > 0) return 30 + (matched * 20 / qTokens.size)
+        }
+        return 0
     }
 
     private suspend fun executeCancellable(client: OkHttpClient, request: Request): Response? {
@@ -1387,11 +1548,21 @@ object MovieBoxClient {
      * Fetches complete metadata, seasons/episodes, audio dubs, cast, and recommendations.
      */
     suspend fun fetchDetail(subject: MovieBoxSubject): Result<MovieBoxDetail> = withContext(Dispatchers.IO) {
-        ensureGuestSession()
-
         if (engineMode == MovieBoxEngineMode.CUSTOM_FASTAPI) {
             return@withContext fetchDetailFromCustomFastApi(subject)
         }
+
+        // 1. Primary: Official MovieBox Android Mobile BFF (`subject-api/get` + `season-info` + `detail-rec`)
+        //    Works reliably on Indian 4G AND loads [Hindi] dubs (e.g. Loki [Hindi], Naruto: Shippuden [Hindi])
+        //    which return HTTP 404 on H5/Web BFF.
+        if (subject.subjectId.isNotBlank()) {
+            val mobileDetail = MovieBoxMobileBff.fetchDetail(subject).getOrNull()
+            if (mobileDetail != null && (mobileDetail.subject.description.isNotBlank() || mobileDetail.seasons.isNotEmpty() || mobileDetail.cast.isNotEmpty())) {
+                return@withContext Result.success(mobileDetail)
+            }
+        }
+
+        ensureGuestSession()
 
         val encodedPath = URLEncoder.encode(subject.detailPath, "UTF-8")
         val detailPaths = buildList {
@@ -1437,16 +1608,34 @@ object MovieBoxClient {
     suspend fun fetchStreamsAndSubtitles(
         subject: MovieBoxSubject,
         season: Int = 0,
-        episode: Int = 0
+        episode: Int = 0,
+        preferLegacyWebH5: Boolean = false
     ): MovieBoxStreamBundle = withContext(Dispatchers.IO) {
-        ensureGuestSession()
-
         if (engineMode == MovieBoxEngineMode.CUSTOM_FASTAPI) {
             return@withContext fetchStreamsFromCustomFastApi(subject, season, episode)
         }
 
         val se = if (subject.isSeries) season.coerceAtLeast(1) else 0
         val ep = if (subject.isSeries) episode.coerceAtLeast(1) else 0
+
+        // For playback (non-download), try Official MovieBox Android Mobile BFF (`play-info/v2`) first
+        // because [Hindi] dubs often deliver full-length adaptive DASH/MP4 streams (with signed cookies)
+        // that return empty on H5/Web BFF. Downloads pass preferLegacyWebH5 = true to keep H5/Web first.
+        if (!preferLegacyWebH5 && subject.subjectId.isNotBlank()) {
+            val mobileBundle = MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, se, ep).getOrNull()
+                ?.takeIf { it.streams.isNotEmpty() }
+                ?: run {
+                    val altSe = if (se == 0 && ep == 0) 1 else 0
+                    val altEp = if (se == 0 && ep == 0) 1 else 0
+                    MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, altSe, altEp).getOrNull()
+                }
+            if (mobileBundle != null && mobileBundle.streams.isNotEmpty()) {
+                return@withContext mobileBundle
+            }
+        }
+
+        ensureGuestSession()
+
         val encodedPath = URLEncoder.encode(subject.detailPath, "UTF-8")
         val pathQuery = if (subject.detailPath.isNotBlank()) "&detailPath=$encodedPath" else ""
         val playReferer = buildDetailReferer(subject.detailPath, subject.subjectId)
@@ -1541,6 +1730,18 @@ object MovieBoxClient {
                     debugLines.add("caption: ${capJson.toString().take(600)}")
                     parseSubtitlesFromJson(capJson, subtitles)
                 }
+            }
+        }
+
+        if (streams.isEmpty() && preferLegacyWebH5 && subject.subjectId.isNotBlank()) {
+            val mobileFallback = MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, se, ep).getOrNull()
+                ?: run {
+                    val altSe = if (se == 0 && ep == 0) 1 else 0
+                    val altEp = if (se == 0 && ep == 0) 1 else 0
+                    MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, altSe, altEp).getOrNull()
+                }
+            if (mobileFallback != null && mobileFallback.streams.isNotEmpty()) {
+                return@withContext mobileFallback
             }
         }
 
@@ -2017,8 +2218,13 @@ object MovieBoxClient {
                 val node = arr.optJSONObject(i) ?: continue
                 if (node.has("subjectId") && node.has("title") && node.has("detailPath")) {
                     val resolved = resolveAny(i, 0) as? JSONObject ?: continue
+                    val rawType = resolved.optInt("subjectType", resolved.optInt("subject_type", 0))
                     val parsed = parseSingleSubject(resolved)
-                    if (parsed.title.isNotBlank() && parsed.subjectId.isNotBlank() && seen.add(parsed.subjectId)) {
+                    if (parsed.title.isNotBlank() &&
+                        parsed.subjectId.isNotBlank() &&
+                        isCleanPlayableSubject(rawType, parsed.genres, allowShortTv = false) &&
+                        seen.add(parsed.subjectId)
+                    ) {
                         results.add(parsed)
                     }
                 }
@@ -2066,8 +2272,13 @@ object MovieBoxClient {
                         if (rVal > 0) resList.add(rVal)
                     }
                 }
+                val allEpList = sObj.optString("allEp")
+                    .split(",")
+                    .mapNotNull { it.trim().toIntOrNull()?.takeIf { n -> n > 0 } }
+                    .distinct()
+                    .sorted()
                 if (se > 0) {
-                    seasons.add(MovieBoxSeason(se, maxEp, resList.distinct().sortedDescending()))
+                    seasons.add(MovieBoxSeason(se, maxEp, resList.distinct().sortedDescending(), allEpList))
                 }
             }
         }
@@ -2431,8 +2642,11 @@ object MovieBoxClient {
                 if (url.isBlank() || !url.startsWith("http")) continue
 
                 val resInt = s.optInt("resolutions", 0).takeIf { it > 0 }
+                    ?: cleanOptString(s, "resolutions")
+                        .split(",")
+                        .mapNotNull { it.trim().filter(Char::isDigit).toIntOrNull() }
+                        .maxOrNull()
                     ?: cleanOptString(s, "resolution").filter(Char::isDigit).toIntOrNull()
-                    ?: cleanOptString(s, "resolutions").filter(Char::isDigit).toIntOrNull()
                     ?: s.optInt("resolution", 0).takeIf { it > 0 }
                     ?: cleanOptString(s, "quality").filter(Char::isDigit).toIntOrNull()
                     ?: inferResolutionFromUrl(url)
@@ -2453,8 +2667,12 @@ object MovieBoxClient {
 
                 val sizeBytes = s.optLong("size", 0L).takeIf { it > 0L }
                     ?: cleanOptString(s, "size").toLongOrNull() ?: 0L
+                val durationSec = s.optInt("duration", 0)
+                if (MovieBoxMobileBff.isDecoyStream(url, sizeBytes, durationSec)) continue
 
                 val customHeaders = buildHeadersForStreamUrl(url).toMutableMap()
+                val signCookie = cleanOptString(s, "signCookie")
+                if (signCookie.isNotBlank()) customHeaders["Cookie"] = signCookie
                 val hdrObj = s.optJSONObject("headers")
                 if (hdrObj != null) {
                     hdrObj.keys().forEach { k ->

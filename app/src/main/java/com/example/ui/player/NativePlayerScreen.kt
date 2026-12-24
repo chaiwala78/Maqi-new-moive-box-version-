@@ -411,6 +411,9 @@ fun NativePlayerScreen(
     externalServers: List<String> = emptyList(),
     selectedExternalServer: String = "",
     onSelectExternalServer: ((String) -> Unit)? = null,
+    audioDubs: List<com.example.data.moviebox.MovieBoxDubVariant> = emptyList(),
+    selectedAudioDubSubjectId: String = "",
+    onSelectAudioDub: ((com.example.data.moviebox.MovieBoxDubVariant) -> Unit)? = null,
     onBackClick: () -> Unit,
     onError: (String) -> Unit = {},
     onDownloadClick: (() -> Unit)? = null,
@@ -468,9 +471,16 @@ fun NativePlayerScreen(
 
     fun buildConfiguredMediaItem(
         streamUrl: String,
-        subTracks: List<com.example.data.extractor.ExtractedSubtitleTrack>
+        subTracks: List<com.example.data.extractor.ExtractedSubtitleTrack>,
+        streamType: String? = null
     ): MediaItem {
         val builder = MediaItem.Builder().setUri(streamUrl)
+        val lowerStream = streamUrl.lowercase()
+        val lowerType = streamType?.lowercase().orEmpty()
+        when {
+            lowerType == "dash" || lowerStream.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            lowerType == "hls" || lowerStream.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
         if (subTracks.isNotEmpty()) {
             val configs = subTracks.mapIndexed { idx, sub ->
                 val lowerUrl = sub.url.lowercase()
@@ -492,7 +502,33 @@ fun NativePlayerScreen(
         return builder.build()
     }
 
-    // ExoPlayer instance with Instant-Start Buffer (800ms), Audio Focus + Sidecar Subtitles
+    // Integrated Audio Boost state driven directly by the player's vertical volume slider (100%..200%)
+    val audioPrefs = remember(context) {
+        context.getSharedPreferences(MaQiAudioPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var audioBoostPercent by remember {
+        val savedPct = if (audioPrefs.contains(MaQiAudioPrefs.KEY_AUDIO_BOOST_PERCENT)) {
+            audioPrefs.getInt(MaQiAudioPrefs.KEY_AUDIO_BOOST_PERCENT, MaQiAudioPrefs.NORMAL_MAX_PERCENT)
+        } else {
+            // Migrate any previous boost safely into 100..200% and clear removed Night Mode setting
+            val legacyDb = audioPrefs.getInt(MaQiAudioPrefs.KEY_AUDIO_BOOST_DB, 0)
+            audioPrefs.edit().remove(MaQiAudioPrefs.KEY_NIGHT_MODE).remove(MaQiAudioPrefs.KEY_AUDIO_BOOST_DB).apply()
+            (100 + (legacyDb.coerceIn(0, 6) * 100 / 6))
+        }
+        mutableIntStateOf(
+            savedPct.coerceIn(MaQiAudioPrefs.NORMAL_MAX_PERCENT, MaQiAudioPrefs.MAX_VOLUME_PERCENT)
+        )
+    }
+    val audioBoostRef = remember { java.util.concurrent.atomic.AtomicInteger(audioBoostPercent) }
+    audioBoostRef.set(audioBoostPercent)
+
+    val audioEnhanceProcessor = remember {
+        MaQiAudioEnhanceProcessor(
+            boostPercentProvider = { audioBoostRef.get() }
+        )
+    }
+
+    // ExoPlayer instance with Instant-Start Buffer (800ms), Audio Boost/Night Mode DSP, Audio Focus + Sidecar Subtitles
     val exoPlayer = remember(result.url) {
         val instantLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -504,7 +540,21 @@ fun NativePlayerScreen(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        ExoPlayer.Builder(context)
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                ctx: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
+                    .setAudioProcessors(arrayOf(audioEnhanceProcessor))
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
+
+        ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(instantLoadControl)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -520,7 +570,8 @@ fun NativePlayerScreen(
                     .setPreferredAudioLanguages("hi", "hin", "hindi", "in", "ja", "jpn", "en", "eng")
                     .build()
                 playWhenReady = true
-                setMediaItem(buildConfiguredMediaItem(result.url, result.subtitleTracks))
+                val initialStreamType = result.streamLinks.firstOrNull { it.url == result.url }?.type
+                setMediaItem(buildConfiguredMediaItem(result.url, result.subtitleTracks, initialStreamType))
                 prepare()
             }
     }
@@ -797,12 +848,21 @@ fun NativePlayerScreen(
                         httpDataSourceFactory.setDefaultRequestProperties(nextDirectLink.headers)
                     }
                     val subs = if (nextDirectLink.subtitles.isNotEmpty()) nextDirectLink.subtitles else result.subtitleTracks
-                    exoPlayer.setMediaItem(buildConfiguredMediaItem(nextDirectLink.url, subs), resumePos)
+                    exoPlayer.setMediaItem(buildConfiguredMediaItem(nextDirectLink.url, subs, nextDirectLink.type), resumePos)
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
                 } else {
                     val msg = error.message ?: "Failed to stream media"
                     errorMessage = msg
+                    com.example.data.ops.AppOpsManager.logPlaybackError(
+                        title = title,
+                        category = "playback",
+                        mediaType = if (isMovie) "movie" else "tv",
+                        episodeInfo = subtitle,
+                        serverName = selectedExternalServer.ifBlank { result.sourceName },
+                        errorCode = error.errorCodeName,
+                        message = msg
+                    )
                     onError(msg)
                 }
             }
@@ -1024,7 +1084,12 @@ fun NativePlayerScreen(
 
                         val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).toFloat()
                         val curVol = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7).toFloat()
-                        volumeLevel = (curVol / maxVol).coerceIn(0f, 1f)
+                        val baseVolFraction = (curVol / maxVol).coerceIn(0f, 1f)
+                        volumeLevel = if (baseVolFraction >= 0.99f && audioBoostPercent > 100) {
+                            1f + ((audioBoostPercent - 100) / 100f).coerceIn(0f, 1f)
+                        } else {
+                            baseVolFraction
+                        }
 
                         val curBright = activity?.window?.attributes?.screenBrightness ?: 0.5f
                         brightnessLevel = if (curBright < 0f) 0.5f else curBright.coerceIn(0.01f, 1f)
@@ -1065,10 +1130,21 @@ fun NativePlayerScreen(
                                     }
                                     "volume" -> {
                                         change.consume()
-                                        val deltaPercent = -posChange.y / (boxHeightPx * 0.6f)
-                                        volumeLevel = (volumeLevel + deltaPercent).coerceIn(0f, 1f)
-                                        val targetInt = (volumeLevel * maxVol).toInt().coerceIn(0, maxVol.toInt())
-                                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetInt, 0)
+                                        val deltaPercent = (-posChange.y / (boxHeightPx * 0.55f)) * 1.4f
+                                        volumeLevel = (volumeLevel + deltaPercent).coerceIn(0f, 2f)
+                                        if (volumeLevel <= 1f) {
+                                            val targetInt = (volumeLevel * maxVol).toInt().coerceIn(0, maxVol.toInt())
+                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetInt, 0)
+                                            if (audioBoostPercent != 100) {
+                                                audioBoostPercent = 100
+                                                audioBoostRef.set(100)
+                                            }
+                                        } else {
+                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol.toInt(), 0)
+                                            val boostPct = (volumeLevel * 100f).toInt().coerceIn(100, 200)
+                                            audioBoostPercent = boostPct
+                                            audioBoostRef.set(boostPct)
+                                        }
                                     }
                                     "brightness" -> {
                                         change.consume()
@@ -1092,6 +1168,7 @@ fun NativePlayerScreen(
                         }
                         if (dragType == "volume") {
                             isDraggingVolume = false
+                            audioPrefs.edit().putInt(MaQiAudioPrefs.KEY_AUDIO_BOOST_PERCENT, audioBoostPercent).apply()
                         }
                         if (dragType == "brightness") {
                             isDraggingBrightness = false
@@ -1139,13 +1216,73 @@ fun NativePlayerScreen(
             )
         }
 
-        // 4. Center Buffering Spinner when controls are hidden (MaQiLoadingIndicator)
+        // 4. Center Buffering Spinner when controls are hidden (MaQiLoadingIndicator) + slow-stream retry hint
+        var showSlowStreamHint by remember(result.url) { mutableStateOf(false) }
+        LaunchedEffect(isBuffering, errorMessage, result.url) {
+            if (isBuffering && errorMessage == null) {
+                delay(6000L)
+                showSlowStreamHint = true
+            } else {
+                showSlowStreamHint = false
+            }
+        }
+
         if (isBuffering && !showControls && errorMessage == null) {
-            MaQiLoadingIndicator(
-                size = 42.dp,
-                color = PureWhite,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.align(Alignment.Center)
-            )
+            ) {
+                MaQiLoadingIndicator(
+                    size = 42.dp,
+                    color = PureWhite
+                )
+                AnimatedVisibility(visible = showSlowStreamHint && !isInPipMode) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xCC13131A),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Slow stream",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                fontFamily = MazzardFontFamily
+                            )
+                            TextButton(
+                                onClick = {
+                                    showSlowStreamHint = false
+                                    exoPlayer.prepare()
+                                    exoPlayer.playWhenReady = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("player_slow_retry_btn")
+                            ) {
+                                Text("Retry", color = themeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            if (externalServers.size > 1 && onSelectExternalServer != null) {
+                                TextButton(
+                                    onClick = {
+                                        showSlowStreamHint = false
+                                        val idx = externalServers.indexOf(selectedExternalServer)
+                                        val next = externalServers.getOrElse((idx + 1) % externalServers.size) { externalServers.first() }
+                                        onSelectExternalServer(next)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("player_slow_switch_server_btn")
+                                ) {
+                                    Text("Switch", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 5. Left Vertical Brightness Overlay (MaQi Gesture Bar)
@@ -1174,6 +1311,8 @@ fun NativePlayerScreen(
         ) {
             MaQiVerticalGestureBar(
                 valueFraction = volumeLevel,
+                maxFraction = 2f,
+                showPercentSuffix = true,
                 accentColor = themeColor
             )
         }
@@ -2131,126 +2270,34 @@ fun NativePlayerScreen(
             }
         }
 
-        // 8c. Smart "Auto-Next Episode" Countdown (Binge-Watch Mode for Anime/Series)
+        // 8c. Floating "Up Next" Card (thumbnail, episode title, countdown bar, swipe-right to dismiss)
         val remainingSec = if (durationMs > 0L) ((durationMs - currentPositionMs) / 1000).coerceAtLeast(0L) else 999L
         val nextEpObj = remember(effectiveEpisodes, currentEpisodeNumber) {
             val idx = effectiveEpisodes.indexOfFirst { it.episodeNumber == currentEpisodeNumber }
             if (idx in 0 until effectiveEpisodes.size - 1) effectiveEpisodes[idx + 1] else null
         }
         val nextEpLabel = nextEpObj?.let { "Episode ${it.episodeNumber}" } ?: "Episode ${currentEpisodeNumber + 1}"
-        val countdownProgress = ((10f - remainingSec.coerceIn(0L, 10L).toFloat()) / 10f).coerceIn(0f, 1f)
+        val nextEpThumb = nextEpObj?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: defaultThumbnailUrl
+        val nextEpTitle = nextEpObj?.title?.takeIf {
+            it.isNotBlank() && !it.equals("Episode : ${nextEpObj.episodeNumber}", ignoreCase = true)
+        }
+        val countdownWindowSec = 20L
 
-        AnimatedVisibility(
-            visible = !isInPipMode && !autoPlayCancelled && !isMovie && onNextEpisode != null && durationMs > 45_000L && remainingSec in 1L..10L,
-            enter = fadeIn(animationSpec = tween(250)) + slideInVertically(animationSpec = tween(250)) { it / 2 },
-            exit = fadeOut(animationSpec = tween(150)) + slideOutVertically(animationSpec = tween(200)) { it / 2 },
+        NextEpisodeFloatingCard(
+            visible = !isInPipMode && !autoPlayCancelled && !isMovie && onNextEpisode != null &&
+                durationMs > 60_000L && remainingSec in 1L..countdownWindowSec,
+            seasonTitle = seasonTitle,
+            nextEpisodeLabel = nextEpLabel,
+            nextEpisodeTitle = nextEpTitle,
+            thumbnailUrl = nextEpThumb,
+            remainingSeconds = remainingSec,
+            countdownWindowSeconds = countdownWindowSec,
+            onPlayNow = { onNextEpisode?.invoke() },
+            onDismiss = { autoPlayCancelled = true },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(bottom = if (isFullscreen) 76.dp else 46.dp, end = 14.dp)
-                .widthIn(min = 215.dp, max = 265.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xF212131C),
-                border = BorderStroke(1.2.dp, themeColor.copy(alpha = 0.55f)),
-                shadowElevation = 16.dp
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(themeColor, CircleShape)
-                            )
-                            Text(
-                                text = "UP NEXT IN ${remainingSec}s",
-                                color = themeColor,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = MazzardFontFamily,
-                                letterSpacing = 0.4.sp
-                            )
-                        }
-                        IconButton(
-                            onClick = { autoPlayCancelled = true },
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Cancel Auto-Next",
-                                tint = Color.White.copy(alpha = 0.70f),
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "$seasonTitle • $nextEpLabel",
-                        color = PureWhite,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = MazzardFontFamily,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Spacer(modifier = Modifier.height(7.dp))
-                    // Animated Binge-Watch Countdown Progress Bar
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(countdownProgress)
-                                .background(themeColor)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(9.dp))
-                    Button(
-                        onClick = { onNextEpisode?.invoke() },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = themeColor,
-                            contentColor = onThemeColor
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp),
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = "Play Next",
-                            tint = onThemeColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Play $nextEpLabel Now",
-                            color = onThemeColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = MazzardFontFamily
-                        )
-                    }
-                }
-            }
-        }
+        )
 
         // Mini progress line at bottom when controls are hidden in Portrait
         if (!showControls && !isFullscreen && durationMs > 0L) {
@@ -2360,11 +2407,11 @@ fun NativePlayerScreen(
                                 listOf(
                                     com.example.data.extractor.ExtractedStreamLink(
                                         id = "default_0",
-                                        name = result.sourceName?.takeIf { it.isNotBlank() } ?: "Server 39 • Hindi Dub (HD)",
+                                        name = result.sourceName?.takeIf { it.isNotBlank() } ?: "Direct HD Stream",
                                         quality = "1080p",
                                         url = result.url,
                                         type = if (result.url.contains(".mp4", ignoreCase = true)) "mp4" else "hls",
-                                        audio = "Hindi Dub",
+                                        audio = "Original",
                                         headers = result.headers,
                                         subtitles = result.subtitleTracks
                                     )
@@ -2414,7 +2461,7 @@ fun NativePlayerScreen(
                                                 httpDataSourceFactory.setDefaultRequestProperties(link.headers)
                                             }
                                             val subs = if (link.subtitles.isNotEmpty()) link.subtitles else result.subtitleTracks
-                                            exoPlayer.setMediaItem(buildConfiguredMediaItem(link.url, subs), resumePos)
+                                            exoPlayer.setMediaItem(buildConfiguredMediaItem(link.url, subs, link.type), resumePos)
                                             exoPlayer.prepare()
                                             exoPlayer.playWhenReady = true
                                             Toast.makeText(context, "Switched to ${link.name}", Toast.LENGTH_SHORT).show()
@@ -2488,7 +2535,7 @@ fun NativePlayerScreen(
                                                     httpDataSourceFactory.setDefaultRequestProperties(matchingLink.headers)
                                                 }
                                                 val subs = if (matchingLink.subtitles.isNotEmpty()) matchingLink.subtitles else result.subtitleTracks
-                                                exoPlayer.setMediaItem(buildConfiguredMediaItem(matchingLink.url, subs), resumePos)
+                                                exoPlayer.setMediaItem(buildConfiguredMediaItem(matchingLink.url, subs, matchingLink.type), resumePos)
                                                 exoPlayer.prepare()
                                                 exoPlayer.playWhenReady = true
                                             }
@@ -2525,67 +2572,161 @@ fun NativePlayerScreen(
                     }
 
                     SettingsSubPage.AUDIO -> {
+                        val activeAudioLabel = result.streamLinks
+                            .firstOrNull { it.id == selectedStreamLinkId || it.url == result.url }
+                            ?.audio?.takeIf { it.isNotBlank() }
+                            ?: "Original Audio"
+                        val hasMultipleDubs = audioDubs.size > 1 && onSelectAudioDub != null
                         val audioOptions = if (availableAudioTracks.isNotEmpty()) {
                             availableAudioTracks
                         } else {
                             listOf(
-                                MediaTrackOption("hi", "Hindi", "hi", 0, 0, true),
-                                MediaTrackOption("en", "English", "en", 0, 1, false),
-                                MediaTrackOption("ja", "Japanese", "ja", 0, 2, false)
+                                MediaTrackOption("default", "$activeAudioLabel (Single Track)", "und", 0, 0, true)
                             )
                         }
 
                         androidx.compose.foundation.lazy.LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 280.dp)
+                                .heightIn(max = 380.dp)
                                 .padding(horizontal = 20.dp, vertical = 10.dp)
                                 .padding(bottom = 20.dp)
                         ) {
-                            items(audioOptions) { audio ->
-                                val isSel = (selectedAudioTrackId == audio.id) ||
-                                    (selectedAudioTrackId == null && audio.isSelected)
-                                ReferenceCheckRow(
-                                    label = audio.label,
-                                    isSelected = isSel,
-                                    onClick = {
-                                        selectedAudioTrackId = audio.id
-                                        val params = exoPlayer.trackSelectionParameters.buildUpon()
-                                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                                        val currentGroups = exoPlayer.currentTracks.groups
-                                        if (audio.groupIndex in 0 until currentGroups.size) {
-                                            val targetGroup = currentGroups[audio.groupIndex].mediaTrackGroup
-                                            if (audio.trackIndex in 0 until targetGroup.length) {
-                                                params.setOverrideForType(
-                                                    TrackSelectionOverride(targetGroup, listOf(audio.trackIndex))
-                                                )
-                                            }
-                                        }
-                                        if (!audio.language.isNullOrBlank()) {
-                                            params.setPreferredAudioLanguage(audio.language)
-                                        }
-                                        exoPlayer.trackSelectionParameters = params.build()
-
-                                        // Also check if another direct stream in result.streamLinks matches this audio language
-                                        if (availableAudioTracks.size <= 1) {
-                                            val matchingAudioLink = result.streamLinks.firstOrNull {
-                                                it.audio.contains(audio.label, ignoreCase = true) && !failedStreamLinkIds.contains(it.id)
-                                            }
-                                            if (matchingAudioLink != null && matchingAudioLink.id != selectedStreamLinkId) {
-                                                selectedStreamLinkId = matchingAudioLink.id
-                                                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                                                if (matchingAudioLink.headers.isNotEmpty()) {
-                                                    httpDataSourceFactory.setDefaultRequestProperties(matchingAudioLink.headers)
-                                                }
-                                                val subs = if (matchingAudioLink.subtitles.isNotEmpty()) matchingAudioLink.subtitles else result.subtitleTracks
-                                                exoPlayer.setMediaItem(buildConfiguredMediaItem(matchingAudioLink.url, subs), resumePos)
-                                                exoPlayer.prepare()
-                                                exoPlayer.playWhenReady = true
-                                            }
-                                        }
-                                        showSettingsSheet = false
+                            if (hasMultipleDubs) {
+                                item(key = "audio_dubs_header") {
+                                    Text(
+                                        text = "AUDIO LANGUAGE",
+                                        color = Color.White.copy(alpha = 0.50f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = MazzardFontFamily,
+                                        letterSpacing = 0.8.sp,
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(
+                                    items = audioDubs,
+                                    key = { dub -> "dub_${dub.subjectId}_${dub.language}" }
+                                ) { dub ->
+                                    val isSel = if (selectedAudioDubSubjectId.isNotBlank()) {
+                                        dub.subjectId == selectedAudioDubSubjectId
+                                    } else {
+                                        activeAudioLabel.contains(dub.language, ignoreCase = true)
                                     }
-                                )
+                                    val dubLabel = dub.language.ifBlank { "Original" }
+                                    val safeTag = dubLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                                    ReferenceCheckRow(
+                                        label = dubLabel,
+                                        isSelected = isSel,
+                                        modifier = Modifier.testTag("player_audio_dub_$safeTag"),
+                                        onClick = {
+                                            showSettingsSheet = false
+                                            if (!isSel) {
+                                                onProgressUpdate?.invoke(
+                                                    (exoPlayer.currentPosition / 1000L).toInt().coerceAtLeast(0),
+                                                    (exoPlayer.duration / 1000L).toInt().coerceAtLeast(0)
+                                                )
+                                                exoPlayer.pause()
+                                                onSelectAudioDub?.invoke(dub)
+                                            }
+                                        }
+                                    )
+                                }
+
+                                if (availableAudioTracks.size > 1) {
+                                    item(key = "embedded_audio_divider") {
+                                        HorizontalDivider(
+                                            color = Color.White.copy(alpha = 0.08f),
+                                            thickness = 1.dp,
+                                            modifier = Modifier.padding(vertical = 8.dp)
+                                        )
+                                        Text(
+                                            text = "STREAM TRACK",
+                                            color = Color.White.copy(alpha = 0.50f),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = MazzardFontFamily,
+                                            letterSpacing = 0.8.sp,
+                                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                                        )
+                                    }
+                                    items(
+                                        items = audioOptions,
+                                        key = { "emb_${it.id}_${it.groupIndex}_${it.trackIndex}" }
+                                    ) { audio ->
+                                        val isSel = (selectedAudioTrackId == audio.id) ||
+                                            (selectedAudioTrackId == null && audio.isSelected)
+                                        ReferenceCheckRow(
+                                            label = audio.label,
+                                            isSelected = isSel,
+                                            onClick = {
+                                                selectedAudioTrackId = audio.id
+                                                val params = exoPlayer.trackSelectionParameters.buildUpon()
+                                                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                                val currentGroups = exoPlayer.currentTracks.groups
+                                                if (audio.groupIndex in 0 until currentGroups.size) {
+                                                    val targetGroup = currentGroups[audio.groupIndex].mediaTrackGroup
+                                                    if (audio.trackIndex in 0 until targetGroup.length) {
+                                                        params.setOverrideForType(
+                                                            TrackSelectionOverride(targetGroup, listOf(audio.trackIndex))
+                                                        )
+                                                    }
+                                                }
+                                                if (!audio.language.isNullOrBlank()) {
+                                                    params.setPreferredAudioLanguage(audio.language)
+                                                }
+                                                exoPlayer.trackSelectionParameters = params.build()
+                                                showSettingsSheet = false
+                                            }
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(audioOptions) { audio ->
+                                    val isSel = (selectedAudioTrackId == audio.id) ||
+                                        (selectedAudioTrackId == null && audio.isSelected)
+                                    ReferenceCheckRow(
+                                        label = audio.label,
+                                        isSelected = isSel,
+                                        onClick = {
+                                            selectedAudioTrackId = audio.id
+                                            val params = exoPlayer.trackSelectionParameters.buildUpon()
+                                                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                            val currentGroups = exoPlayer.currentTracks.groups
+                                            if (audio.groupIndex in 0 until currentGroups.size) {
+                                                val targetGroup = currentGroups[audio.groupIndex].mediaTrackGroup
+                                                if (audio.trackIndex in 0 until targetGroup.length) {
+                                                    params.setOverrideForType(
+                                                        TrackSelectionOverride(targetGroup, listOf(audio.trackIndex))
+                                                    )
+                                                }
+                                            }
+                                            if (!audio.language.isNullOrBlank()) {
+                                                params.setPreferredAudioLanguage(audio.language)
+                                            }
+                                            exoPlayer.trackSelectionParameters = params.build()
+
+                                            // Also check if another direct stream in result.streamLinks matches this audio language
+                                            if (availableAudioTracks.size <= 1) {
+                                                val matchingAudioLink = result.streamLinks.firstOrNull {
+                                                    it.audio.contains(audio.label, ignoreCase = true) && !failedStreamLinkIds.contains(it.id)
+                                                }
+                                                if (matchingAudioLink != null && matchingAudioLink.id != selectedStreamLinkId) {
+                                                    selectedStreamLinkId = matchingAudioLink.id
+                                                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                                    if (matchingAudioLink.headers.isNotEmpty()) {
+                                                        httpDataSourceFactory.setDefaultRequestProperties(matchingAudioLink.headers)
+                                                    }
+                                                    val subs = if (matchingAudioLink.subtitles.isNotEmpty()) matchingAudioLink.subtitles else result.subtitleTracks
+                                                    exoPlayer.setMediaItem(buildConfiguredMediaItem(matchingAudioLink.url, subs, matchingAudioLink.type), resumePos)
+                                                    exoPlayer.prepare()
+                                                    exoPlayer.playWhenReady = true
+                                                }
+                                            }
+                                            showSettingsSheet = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -2815,6 +2956,7 @@ fun NativePlayerScreen(
         // ==========================================
         // 11. PLAYBACK ERROR CARD
         // ==========================================
+        var showBrokenStreamReportDialog by remember { mutableStateOf(false) }
         if (errorMessage != null) {
             val formattedPlaybackError = remember(errorMessage) {
                 com.example.ui.components.AppErrorFormatter.fromRawMessage(errorMessage, "playback")
@@ -2888,7 +3030,8 @@ fun NativePlayerScreen(
                             onClick = {
                                 errorMessage = null
                                 isBuffering = true
-                                exoPlayer.setMediaItem(MediaItem.fromUri(result.url))
+                                val retryType = result.streamLinks.firstOrNull { it.url == result.url }?.type
+                                exoPlayer.setMediaItem(buildConfiguredMediaItem(result.url, result.subtitleTracks, retryType))
                                 exoPlayer.prepare()
                                 exoPlayer.play()
                             },
@@ -2912,8 +3055,35 @@ fun NativePlayerScreen(
                             Text("Exit", color = PureWhite, fontWeight = FontWeight.Bold, fontFamily = MazzardFontFamily)
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    TextButton(
+                        onClick = { showBrokenStreamReportDialog = true },
+                        modifier = Modifier.testTag("player_report_broken_stream_btn")
+                    ) {
+                        Text(
+                            text = "Report Broken Stream",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
                 }
             }
+        }
+        if (showBrokenStreamReportDialog) {
+            com.example.ui.components.ReportRequestDialog(
+                initialKind = "broken_stream",
+                initialTitle = title,
+                mediaType = if (isMovie) "movie" else "tv",
+                episode = if (!isMovie) currentEpisodeNumber else null,
+                serverName = selectedExternalServer.ifBlank { result.sourceName },
+                onDismiss = { showBrokenStreamReportDialog = false },
+                onSubmitted = { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            )
         }
     }
 }
@@ -2974,14 +3144,16 @@ private fun ReferenceSettingsRow(
 private fun ReferenceCheckRow(
     label: String,
     isSelected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val themeColor = LocalThemeColor.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
+            .padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3156,16 +3328,21 @@ private fun EpisodeSideDrawerCard(
 private fun MaQiVerticalGestureBar(
     valueFraction: Float,
     accentColor: Color = LocalThemeColor.current,
+    maxFraction: Float = 1f,
+    showPercentSuffix: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val clamped = valueFraction.coerceIn(0f, 1f)
+    val safeMax = maxFraction.coerceAtLeast(1f)
+    val clampedValue = valueFraction.coerceIn(0f, safeMax)
+    val fillRatio = (clampedValue / safeMax).coerceIn(0f, 1f)
+    val displayPct = (clampedValue * 100f).toInt()
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier.padding(horizontal = 4.dp, vertical = 8.dp)
     ) {
         Text(
-            text = "${(clamped * 100f).toInt()}",
+            text = if (showPercentSuffix) "$displayPct%" else "$displayPct",
             color = PureWhite,
             style = TextStyle(
                 fontSize = 14.sp,
@@ -3190,9 +3367,19 @@ private fun MaQiVerticalGestureBar(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(clamped)
+                    .fillMaxHeight(fillRatio)
                     .background(accentColor, RoundedCornerShape(999.dp))
             )
+            // Subtle 100% normal-volume marker notch when volume boost range (> 100%) is active
+            if (safeMax > 1.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .height(1.5.dp)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                )
+            }
         }
     }
 }

@@ -7,6 +7,8 @@ import com.example.data.api.ResilientDns
 import com.example.data.security.AppSecurityUtil
 import com.squareup.moshi.JsonClass
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -178,6 +180,79 @@ object MovieBoxMobileBff {
 
     @Volatile private var cachedHomeTabs: List<MobileHomeTabInfo> = emptyList()
     @Volatile private var cachedHomeTabsAtMs: Long = 0L
+
+    private val visitorTokenMutex = Mutex()
+    @Volatile private var cachedVisitorToken: String = ""
+    @Volatile private var cachedVisitorTokenExpMs: Long = 0L
+
+    /**
+     * Obtains a guest/visitor JWT token from the official MovieBox Android gateway
+     * (`POST /wefeed-mobile-bff/user-api/visitor-login` with `{}`) required by `subject-api/search/v2`.
+     * Tokens last ~90 days; cached in RAM and auto-refreshed before expiry or on 401/441.
+     */
+    private suspend fun ensureVisitorToken(forceRefresh: Boolean = false): String? {
+        val now = System.currentTimeMillis()
+        val current = cachedVisitorToken
+        if (!forceRefresh && current.isNotBlank() && now < cachedVisitorTokenExpMs) {
+            return current
+        }
+        return visitorTokenMutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            val recheckTok = cachedVisitorToken
+            if (!forceRefresh && recheckTok.isNotBlank() && recheckNow < cachedVisitorTokenExpMs) {
+                return@withLock recheckTok
+            }
+            val path = "/wefeed-mobile-bff/user-api/visitor-login"
+            for (host in orderedMobileHosts()) {
+                val fullUrl = "$host$path"
+                try {
+                    val req = buildSignedPostRequest(fullUrl, host, "{}")
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val headerToken = extractTokenFromXUserHeader(resp.header("x-user"))
+                        var token = ""
+                        if (resp.isSuccessful && body.isNotBlank()) {
+                            val root = runCatching { JSONObject(body) }.getOrNull()
+                            if (root != null && root.optInt("code", -1) == 0) {
+                                token = root.optJSONObject("data")?.optString("token").orEmpty().trim()
+                            }
+                        }
+                        if (token.isBlank()) token = headerToken
+                        if (token.isNotBlank()) {
+                            cachedVisitorToken = token
+                            cachedVisitorTokenExpMs = resolveJwtExpiryMs(token, recheckNow)
+                            markMobileHostHealthy(host)
+                            return@withLock token
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Mobile visitor-login error on $host: ${e.message}")
+                }
+            }
+            null
+        }
+    }
+
+    private fun extractTokenFromXUserHeader(xUser: String?): String {
+        val raw = xUser?.trim().orEmpty()
+        if (raw.isBlank()) return ""
+        return runCatching { JSONObject(raw).optString("token").trim() }.getOrDefault("")
+    }
+
+    private fun resolveJwtExpiryMs(jwt: String, nowMs: Long): Long {
+        val fallback = nowMs + 24L * 60L * 60L * 1000L
+        return try {
+            val parts = jwt.split(".")
+            if (parts.size < 2) return fallback
+            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val expSec = JSONObject(String(payloadBytes, Charsets.UTF_8)).optLong("exp", 0L)
+            if (expSec <= 0L) return fallback
+            val safetyMarginMs = 60L * 60L * 1000L
+            (expSec * 1000L - safetyMarginMs).coerceAtLeast(nowMs + 5L * 60L * 1000L)
+        } catch (_: Exception) {
+            fallback
+        }
+    }
 
     /**
      * Fetches the official region-aware top Home tab list from MovieBox Android Mobile BFF
@@ -450,6 +525,506 @@ object MovieBoxMobileBff {
             }
         }
         Result.failure(Exception(lastErr))
+    }
+
+    /**
+     * Official MovieBox Android Mobile BFF search endpoint:
+     * `POST /wefeed-mobile-bff/subject-api/search/v2`
+     *
+     * Requires a guest/visitor JWT token from `/wefeed-mobile-bff/user-api/visitor-login`
+     * and `perPage <= 20` (gateway returns HTTP 400 LIMIT_EXCEED otherwise).
+     * Returns the exact same catalog as the official MovieBox Android app (including
+     * `Loki S1/S2`, `Naruto: Shippuden`, and India geo-localized `[Hindi]` dubs).
+     */
+    suspend fun search(
+        keyword: String,
+        tabId: String = "MovieTV",
+        page: Int = 1,
+        perPage: Int = 20
+    ): Result<List<MovieBoxSubject>> = withContext(Dispatchers.IO) {
+        val q = keyword.trim()
+        if (q.isBlank()) return@withContext Result.success(emptyList())
+
+        var token = ensureVisitorToken(forceRefresh = false)
+            ?: return@withContext Result.failure(Exception("Unable to initialize MovieBox search session"))
+
+        val path = "/wefeed-mobile-bff/subject-api/search/v2"
+        val payload = JSONObject().apply {
+            put("keyword", q)
+            put("page", page.coerceAtLeast(1))
+            // Gateway hard limit: "Up to 20" (400 LIMIT_EXCEED if > 20)
+            put("perPage", perPage.coerceIn(1, 20))
+            put("tabId", tabId.ifBlank { "MovieTV" })
+            put("subjectType", 0)
+        }.toString()
+
+        var refreshedToken = false
+        var lastErr = "Mobile search/v2 unreachable"
+
+        for (host in orderedMobileHosts()) {
+            val fullUrl = "$host$path"
+            try {
+                var req = buildSignedPostRequest(fullUrl, host, payload, bearerToken = token)
+                var retryWithFreshToken = false
+                var parsedResult: Result<List<MovieBoxSubject>>? = null
+
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.code == 401 || resp.code == 441) {
+                        lastErr = "HTTP ${resp.code} on $host"
+                        retryWithFreshToken = !refreshedToken
+                        return@use
+                    }
+                    if (!resp.isSuccessful || body.isBlank()) {
+                        lastErr = "HTTP ${resp.code} on $host"
+                        return@use
+                    }
+                    val root = JSONObject(body)
+                    val code = root.optInt("code", -1)
+                    if (code == 401 || code == 441) {
+                        lastErr = "code=$code on $host"
+                        retryWithFreshToken = !refreshedToken
+                        return@use
+                    }
+                    if (code != 0) {
+                        lastErr = "code=$code msg=${root.optString("message")}"
+                        return@use
+                    }
+                    val dataObj = root.optJSONObject("data") ?: return@use
+                    val parsed = parseSearchV2Subjects(dataObj)
+                    markMobileHostHealthy(host)
+                    parsedResult = Result.success(parsed)
+                }
+
+                if (retryWithFreshToken) {
+                    refreshedToken = true
+                    val fresh = ensureVisitorToken(forceRefresh = true)
+                    if (!fresh.isNullOrBlank()) {
+                        token = fresh
+                        req = buildSignedPostRequest(fullUrl, host, payload, bearerToken = token)
+                        client.newCall(req).execute().use { retryResp ->
+                            val retryBody = retryResp.body?.string().orEmpty()
+                            if (retryResp.isSuccessful && retryBody.isNotBlank()) {
+                                val retryRoot = JSONObject(retryBody)
+                                if (retryRoot.optInt("code", -1) == 0) {
+                                    val dataObj = retryRoot.optJSONObject("data")
+                                    if (dataObj != null) {
+                                        markMobileHostHealthy(host)
+                                        return@withContext Result.success(parseSearchV2Subjects(dataObj))
+                                    }
+                                }
+                            }
+                            lastErr = "HTTP ${retryResp.code} after token refresh on $host"
+                        }
+                    }
+                }
+
+                parsedResult?.let { return@withContext it }
+            } catch (e: Exception) {
+                lastErr = e.message ?: "err"
+                Log.w(TAG, "Mobile search/v2 error on $host: $lastErr")
+            }
+        }
+        Result.failure(Exception(lastErr))
+    }
+
+    private fun parseSearchV2Subjects(dataObj: JSONObject): List<MovieBoxSubject> {
+        val out = mutableListOf<MovieBoxSubject>()
+        val resultsArr = dataObj.optJSONArray("results")
+        if (resultsArr != null) {
+            for (i in 0 until resultsArr.length()) {
+                val group = resultsArr.optJSONObject(i) ?: continue
+                val groupTitle = group.optString("title", "").lowercase()
+                if (groupTitle.contains("fightzone") || groupTitle.contains("music")) continue
+                val subs = group.optJSONArray("subjects") ?: continue
+                out.addAll(parseSubjects(subs))
+            }
+        }
+        if (out.isEmpty()) {
+            dataObj.optJSONArray("items")?.let { out.addAll(parseSubjects(it)) }
+        }
+        // Keep only playable movie/series/short-tv entries (drop music=6, misc/gaming=8, fightzone=9)
+        return out.filter { it.subjectType != 6 && it.subjectType != 8 && it.subjectType != 9 }
+    }
+
+    /**
+     * Executes an authenticated Mobile BFF GET or POST request, auto-refreshing the visitor token
+     * once if the gateway responds with HTTP/code 401 or 441.
+     */
+    private suspend fun executeAuthedJson(
+        method: String,
+        path: String,
+        jsonBody: String = ""
+    ): JSONObject? {
+        var token = ensureVisitorToken(forceRefresh = false) ?: return null
+        var refreshed = false
+
+        for (host in orderedMobileHosts()) {
+            val fullUrl = "$host$path"
+            try {
+                var needsRefresh = false
+                var okJson: JSONObject? = null
+                val req = buildSignedRequest(method, fullUrl, host, jsonBody, bearerToken = token)
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.code == 401 || resp.code == 441) {
+                        needsRefresh = !refreshed
+                        return@use
+                    }
+                    if (!resp.isSuccessful || body.isBlank()) return@use
+                    val root = JSONObject(body)
+                    val code = root.optInt("code", -1)
+                    if (code == 401 || code == 441) {
+                        needsRefresh = !refreshed
+                        return@use
+                    }
+                    if (code == 0) {
+                        markMobileHostHealthy(host)
+                        okJson = root
+                    }
+                }
+                if (okJson != null) return okJson
+                if (needsRefresh) {
+                    refreshed = true
+                    val fresh = ensureVisitorToken(forceRefresh = true) ?: continue
+                    token = fresh
+                    val retryReq = buildSignedRequest(method, fullUrl, host, jsonBody, bearerToken = token)
+                    client.newCall(retryReq).execute().use { retryResp ->
+                        val retryBody = retryResp.body?.string().orEmpty()
+                        if (retryResp.isSuccessful && retryBody.isNotBlank()) {
+                            val retryRoot = JSONObject(retryBody)
+                            if (retryRoot.optInt("code", -1) == 0) {
+                                markMobileHostHealthy(host)
+                                return retryRoot
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Mobile authed $method $path error on $host: ${e.message}")
+            }
+        }
+        return null
+    }
+
+    /**
+     * Fetches full subject metadata, dubs, cast/crew, real seasons/episodes, and recommendations
+     * directly from the official MovieBox Android Mobile BFF:
+     * - `GET /wefeed-mobile-bff/subject-api/get?subjectId=...`
+     * - `GET /wefeed-mobile-bff/subject-api/season-info?subjectId=...`
+     * - `POST /wefeed-mobile-bff/subject-api/detail-rec`
+     */
+    suspend fun fetchDetail(fallback: MovieBoxSubject): Result<MovieBoxDetail> = withContext(Dispatchers.IO) {
+        val sid = fallback.subjectId.trim()
+        if (sid.isBlank()) return@withContext Result.failure(Exception("Missing subjectId"))
+
+        val detailRoot = executeAuthedJson("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$sid")
+            ?: return@withContext Result.failure(Exception("Mobile subject-api/get failed for $sid"))
+        val d = detailRoot.optJSONObject("data")
+            ?: return@withContext Result.failure(Exception("Empty Mobile detail data"))
+
+        val title = d.optString("title").trim().ifBlank { fallback.title }
+        val detailPath = extractDetailPath(d.optString("detailUrl")).ifBlank { fallback.detailPath }
+        val posterUrl = d.optJSONObject("cover")?.optString("url").orEmpty().ifBlank { fallback.posterUrl }
+        val trailerObj = d.optJSONObject("trailer")
+        val trailerVideo = trailerObj?.optJSONObject("VideoAddress") ?: trailerObj?.optJSONObject("videoAddress")
+        val trailerUrl = trailerVideo?.optString("url").orEmpty()
+            .takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: fallback.trailerUrl
+        val trailerCover = trailerObj?.optJSONObject("cover")?.optString("url").orEmpty()
+            .takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: fallback.trailerCoverUrl
+        val backdropUrl = d.optJSONObject("stills")?.optString("url").orEmpty()
+            .ifBlank { trailerCover }
+            .ifBlank { fallback.backdropUrl }
+            .ifBlank { posterUrl }
+        val genres = d.optString("genre")
+            .split(",", "/", "|")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { fallback.genres }
+        val rating = normalizeRating(
+            d.optString("imdbRatingValue").ifBlank { d.optString("imdbRate") }
+        ).ifBlank { fallback.rating }
+        val description = d.optString("description").trim().ifBlank { fallback.description }
+        val rawType = d.optInt("subjectType", fallback.subjectType)
+        val durationSec = d.optInt("durationSeconds", 0).takeIf { it > 0 }
+            ?: d.optInt("duration", fallback.durationSeconds)
+        val releaseDate = d.optString("releaseDate").trim().ifBlank { fallback.releaseDate }
+        val country = d.optString("countryName").trim().ifBlank { fallback.country }
+        val subtitlesText = d.optString("subtitles").trim().ifBlank { fallback.subtitlesText }
+
+        val seasons = mutableListOf<MovieBoxSeason>()
+        val seasonRoot = executeAuthedJson("GET", "/wefeed-mobile-bff/subject-api/season-info?subjectId=$sid")
+        val seasonsArr = seasonRoot?.optJSONObject("data")?.optJSONArray("seasons")
+        if (seasonsArr != null) {
+            for (i in 0 until seasonsArr.length()) {
+                val sObj = seasonsArr.optJSONObject(i) ?: continue
+                val se = sObj.optInt("se", i + 1)
+                val maxEp = sObj.optInt("maxEp", 1).coerceAtLeast(1)
+                val resList = mutableListOf<Int>()
+                val resArr = sObj.optJSONArray("resolutions")
+                if (resArr != null) {
+                    for (r in 0 until resArr.length()) {
+                        val rObj = resArr.optJSONObject(r)
+                        val rVal = rObj?.optInt("resolution") ?: resArr.optInt(r, 0)
+                        if (rVal > 0) resList.add(rVal)
+                    }
+                }
+                val allEpList = sObj.optString("allEp")
+                    .split(",")
+                    .mapNotNull { it.trim().toIntOrNull()?.takeIf { n -> n > 0 } }
+                    .distinct()
+                    .sorted()
+                if (se > 0) {
+                    seasons.add(MovieBoxSeason(se, maxEp, resList.distinct().sortedDescending(), allEpList))
+                }
+            }
+        }
+
+        val dubs = mutableListOf<MovieBoxDubVariant>()
+        val dubsArr = d.optJSONArray("dubs")
+        if (dubsArr != null) {
+            for (i in 0 until dubsArr.length()) {
+                val obj = dubsArr.optJSONObject(i) ?: continue
+                val dId = obj.optString("subjectId").trim()
+                val dPath = extractDetailPath(obj.optString("detailUrl")).ifBlank { obj.optString("detailPath").trim() }
+                val dLang = obj.optString("lanName")
+                    .ifBlank { obj.optString("lanCode") }
+                    .ifBlank { "Original" }
+                    .trim()
+                if (dId.isNotBlank()) {
+                    dubs.add(MovieBoxDubVariant(subjectId = dId, detailPath = dPath, language = dLang))
+                }
+            }
+        }
+
+        val cast = mutableListOf<MovieBoxCastMember>()
+        val crew = mutableListOf<MovieBoxCastMember>()
+        val staffArr = d.optJSONArray("staffList")
+        if (staffArr != null) {
+            val seenCast = HashSet<String>()
+            val seenCrew = HashSet<String>()
+            for (i in 0 until staffArr.length().coerceAtMost(45)) {
+                val cObj = staffArr.optJSONObject(i) ?: continue
+                val name = cObj.optString("name").trim()
+                if (name.isBlank()) continue
+                val character = cObj.optString("character").trim()
+                val avatar = cObj.optString("avatarUrl").trim()
+                val staffId = cObj.optString("staffId").trim()
+                val staffType = cObj.optInt("staffType", 1)
+                val isDirector = staffType == 2 || character.equals("Director", ignoreCase = true)
+                val isWriter = staffType == 3 || character.equals("Writer", ignoreCase = true)
+                if (isDirector || isWriter) {
+                    val key = "${name.lowercase()}_${if (isDirector) "d" else "w"}"
+                    if (seenCrew.add(key)) {
+                        crew.add(
+                            MovieBoxCastMember(
+                                name = name,
+                                character = character.ifBlank { if (isDirector) "Director" else "Writer" },
+                                avatarUrl = avatar,
+                                staffType = if (isDirector) 2 else 3,
+                                staffId = staffId
+                            )
+                        )
+                    }
+                } else {
+                    val key = name.lowercase()
+                    if (seenCast.add(key)) {
+                        cast.add(
+                            MovieBoxCastMember(
+                                name = name,
+                                character = character,
+                                avatarUrl = avatar,
+                                staffType = 1,
+                                staffId = staffId
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val rawRecs = mutableListOf<MovieBoxSubject>()
+        val recPayload = JSONObject().apply {
+            put("subjectId", sid)
+            put("page", 1)
+            put("perPage", 20)
+        }.toString()
+        val recRoot = executeAuthedJson("POST", "/wefeed-mobile-bff/subject-api/detail-rec", recPayload)
+        recRoot?.optJSONObject("data")?.optJSONArray("items")?.let { arr ->
+            rawRecs.addAll(parseSubjects(arr))
+        }
+
+        val finalType = if (seasons.isNotEmpty() && rawType == 1) 2 else rawType
+        val enrichedSubject = fallback.copy(
+            subjectId = sid,
+            detailPath = detailPath,
+            title = title,
+            posterUrl = posterUrl,
+            backdropUrl = backdropUrl,
+            releaseDate = releaseDate,
+            rating = rating,
+            genres = genres,
+            subjectType = finalType,
+            description = description,
+            country = country,
+            hasResource = d.optBoolean("hasResource", true),
+            durationSeconds = durationSec,
+            subtitlesText = subtitlesText,
+            trailerUrl = trailerUrl,
+            trailerCoverUrl = trailerCover
+        )
+
+        val cleanedRecs = MovieBoxCatalogBridge.filterDetailRecommendations(
+            currentSubject = enrichedSubject,
+            dubs = dubs,
+            recommendations = rawRecs
+        ).take(15)
+
+        Result.success(
+            MovieBoxDetail(
+                subject = enrichedSubject,
+                seasons = seasons.sortedBy { it.seasonNumber },
+                dubs = MovieBoxCatalogBridge.sortDubsForIndia(dubs, sid),
+                cast = cast.take(18),
+                crew = crew.take(8),
+                recommendations = cleanedRecs
+            )
+        )
+    }
+
+    /**
+     * Fetches full-length adaptive DASH/MP4 streams + signed cookies + sidecar subtitles
+     * directly from the official MovieBox Android Mobile BFF:
+     * - `GET /wefeed-mobile-bff/subject-api/play-info/v2?subjectId=...&se=...&ep=...`
+     * - `GET /wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=...&streamId=...`
+     *
+     * Automatically rejects MovieBox's 23s / 824 KB `macdn.aoneroom.com/other/` anti-leech decoy clip.
+     */
+    suspend fun fetchPlayInfoV2(
+        subjectId: String,
+        season: Int,
+        episode: Int
+    ): Result<MovieBoxStreamBundle> = withContext(Dispatchers.IO) {
+        val sid = subjectId.trim()
+        if (sid.isBlank()) return@withContext Result.failure(Exception("Missing subjectId"))
+
+        val root = executeAuthedJson(
+            "GET",
+            "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$sid&se=$season&ep=$episode"
+        ) ?: return@withContext Result.failure(Exception("Mobile play-info/v2 failed"))
+
+        val dataObj = root.optJSONObject("data")
+            ?: return@withContext Result.failure(Exception("Empty play-info/v2 data"))
+        val streamsArr = dataObj.optJSONArray("streams") ?: JSONArray()
+
+        val streams = mutableListOf<MovieBoxStream>()
+        var firstStreamId = ""
+        for (i in 0 until streamsArr.length()) {
+            val s = streamsArr.optJSONObject(i) ?: continue
+            val url = s.optString("url").trim()
+            if (!url.startsWith("http")) continue
+            val sizeBytes = s.optString("size").toLongOrNull() ?: s.optLong("size", 0L)
+            val durationSec = s.optInt("duration", 0)
+            // Guard against MovieBox's 23s / 824,720-byte decoy update-prompt clip
+            if (isDecoyStream(url, sizeBytes, durationSec)) continue
+
+            val rawRes = s.optString("resolutions")
+            val resInt = rawRes.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .maxOrNull()
+                ?: dataObj.optString("displayResolutions")
+                    .split(",")
+                    .mapNotNull { it.trim().toIntOrNull() }
+                    .maxOrNull()
+                ?: 720
+            val qualityLabel = if (resInt >= 2160) "4K (2160p)" else "${resInt}p"
+            val rawFormat = s.optString("format").uppercase()
+            val format = when {
+                rawFormat.contains("DASH") || url.contains(".mpd", ignoreCase = true) -> "DASH"
+                rawFormat.contains("HLS") || url.contains(".m3u8", ignoreCase = true) -> "HLS"
+                rawFormat.isNotBlank() -> rawFormat
+                else -> "MP4"
+            }
+            val streamId = s.optString("id").trim()
+            if (firstStreamId.isBlank() && streamId.isNotBlank()) firstStreamId = streamId
+
+            val signCookie = s.optString("signCookie")
+                .replace("\r", "")
+                .replace("\n", "")
+                .trim()
+            val headers = buildMap {
+                put("Referer", "https://netfilm.world/")
+                put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36")
+                if (signCookie.isNotBlank()) put("Cookie", signCookie)
+            }
+
+            streams.add(
+                MovieBoxStream(
+                    id = "mobv2:$i:${streamId.ifBlank { qualityLabel }}",
+                    url = url,
+                    quality = qualityLabel,
+                    resolutionInt = resInt,
+                    format = format,
+                    sizeBytes = sizeBytes,
+                    durationSeconds = durationSec,
+                    codec = s.optString("codecName").trim(),
+                    sourceTag = "Direct HD",
+                    headers = headers
+                )
+            )
+        }
+
+        if (streams.isEmpty()) {
+            return@withContext Result.failure(Exception("No valid play-info/v2 streams"))
+        }
+
+        val subtitles = mutableListOf<MovieBoxSubtitle>()
+        if (firstStreamId.isNotBlank()) {
+            val capRoot = executeAuthedJson(
+                "GET",
+                "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=$sid&streamId=$firstStreamId"
+            )
+            val extArr = capRoot?.optJSONObject("data")?.optJSONArray("extCaptions")
+            if (extArr != null) {
+                for (i in 0 until extArr.length()) {
+                    val c = extArr.optJSONObject(i) ?: continue
+                    val subUrl = c.optString("url").trim()
+                    if (!subUrl.startsWith("http")) continue
+                    val lang = c.optString("lanName").ifBlank { c.optString("lan") }.ifBlank { "Subtitle" }.trim()
+                    val code = c.optString("lan").ifBlank { "en" }.trim()
+                    val fmt = when {
+                        subUrl.contains(".vtt", ignoreCase = true) -> "vtt"
+                        subUrl.contains(".ass", ignoreCase = true) -> "ass"
+                        else -> "srt"
+                    }
+                    subtitles.add(
+                        MovieBoxSubtitle(
+                            id = c.optString("id").ifBlank { "mobsub_$i" },
+                            language = lang,
+                            languageCode = code,
+                            url = subUrl,
+                            format = fmt
+                        )
+                    )
+                }
+            }
+        }
+
+        Result.success(
+            MovieBoxStreamBundle(
+                streams = streams.sortedByDescending { it.resolutionInt },
+                subtitles = subtitles.distinctBy { it.url },
+                rawDebugInfo = "mobile_play_info_v2: ${streams.size} streams, ${subtitles.size} captions (S${season}E${episode})"
+            )
+        )
+    }
+
+    internal fun isDecoyStream(url: String, sizeBytes: Long, durationSeconds: Int): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("macdn.aoneroom.com/other/")) return true
+        return sizeBytes == 824720L || (sizeBytes in 700_000L..950_000L && durationSeconds in 15..30)
     }
 
     private fun parseTabOperating(tabId: Int, dataObj: JSONObject): MobileTabOperatingData {
@@ -864,15 +1439,15 @@ object MovieBoxMobileBff {
         return String.format(java.util.Locale.US, "%.1f", v)
     }
 
-    private fun buildSignedGetRequest(url: String, host: String): Request {
-        return buildSignedRequest("GET", url, host, "")
+    private fun buildSignedGetRequest(url: String, host: String, bearerToken: String? = null): Request {
+        return buildSignedRequest("GET", url, host, "", bearerToken)
     }
 
-    private fun buildSignedPostRequest(url: String, host: String, jsonBody: String): Request {
-        return buildSignedRequest("POST", url, host, jsonBody)
+    private fun buildSignedPostRequest(url: String, host: String, jsonBody: String, bearerToken: String? = null): Request {
+        return buildSignedRequest("POST", url, host, jsonBody, bearerToken)
     }
 
-    private fun buildSignedRequest(method: String, url: String, host: String, jsonBody: String): Request {
+    private fun buildSignedRequest(method: String, url: String, host: String, jsonBody: String, bearerToken: String? = null): Request {
         val ts = System.currentTimeMillis()
         val tsStr = ts.toString()
         val randPart = (ts % 997).toInt().coerceAtLeast(10)
@@ -932,6 +1507,11 @@ object MovieBoxMobileBff {
             .addHeader("os", "android")
             .addHeader("X-Timestamp", tsStr)
             .addHeader("x-tr-signature", "$tsStr|2|$signature")
+            .apply {
+                if (!bearerToken.isNullOrBlank()) {
+                    addHeader("Authorization", "Bearer $bearerToken")
+                }
+            }
             .build()
     }
 

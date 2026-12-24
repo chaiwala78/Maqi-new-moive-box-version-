@@ -157,14 +157,6 @@ fun SeeAllScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (displayList.isNotEmpty()) {
-                        Text(
-                            text = "${displayList.size} Titles",
-                            color = LightGreyText.copy(alpha = 0.7f),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Normal
-                        )
-                    }
                 }
 
                 // Sort Dropdown
@@ -295,8 +287,9 @@ fun SeeAllScreen(
                         .fillMaxSize()
                         .testTag("see_all_grid")
                 ) {
+                    val uniqueDisplayList = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(displayList) { it.id }
                     items(
-                        items = displayList,
+                        items = uniqueDisplayList,
                         key = { anime -> anime.id }
                     ) { anime ->
                         val watchlistEntry = remember(watchlist, anime.id) {

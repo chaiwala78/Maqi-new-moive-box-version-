@@ -409,7 +409,8 @@ fun AnimeDetailsScreen(
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 20.dp)
-                            .padding(bottom = 8.dp),
+                            .padding(bottom = 8.dp)
+                            .heroEntranceReveal(delayMillis = 40),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         if (!effectiveLogo.isNullOrBlank()) {
@@ -589,7 +590,7 @@ fun AnimeDetailsScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // 3. Metadata Row: Year • [ TV-MA ] • Duration / Seasons • [IMDb] Score • Small [▶ Trailer] Pill
                 val movieDurationText = remember(anime.isMovie, anime.duration) {
@@ -638,17 +639,16 @@ fun AnimeDetailsScreen(
                         fontFamily = MazzardFontFamily
                     )
 
-                    // Certification Pill: [ TV-14 ]
+                    // Subtle Certification Tag (no heavy boxed border)
                     Box(
                         modifier = Modifier
-                            .background(Color(0xFF1E1E24), RoundedCornerShape(4.dp))
-                            .border(1.dp, Color(0xFF33333F), RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = 0.09f), RoundedCornerShape(5.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = certText,
-                            color = PureWhite,
-                            fontSize = 11.sp,
+                            color = PureWhite.copy(alpha = 0.88f),
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = MazzardFontFamily
                         )
@@ -675,11 +675,11 @@ fun AnimeDetailsScreen(
                     // Compact "Trailer" Pill -> Plays Direct MP4 Trailer in-app when available, else YouTube
                     Row(
                         modifier = Modifier
-                            .height(25.dp)
+                            .minimumInteractiveComponentSize()
+                            .height(28.dp)
                             .pressScaleEffect(0.94f)
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF1B1B23))
-                            .border(1.dp, Color(0xFF343444), RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.08f))
                             .hapticClickable {
                                 triggerHaptic()
                                 if (!anime.directTrailerUrl.isNullOrBlank()) {
@@ -748,7 +748,7 @@ fun AnimeDetailsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // 5. Synopsis Section (Clean real description without hardcoded fake text)
-                val cleanDescription = remember(anime.description) {
+                val cleanDescription = remember(anime.id, anime.displayTitle, anime.description) {
                     anime.description
                         ?.replace(Regex("<[^>]*>"), "")
                         ?.trim()
@@ -1048,7 +1048,10 @@ fun AnimeDetailsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = 16.dp)
                             ) {
-                                items(episodesToDisplay, key = { "${selectedSeasonNumber}_${isEpisodeOrderDescending}_${it.id ?: it.episode_number}" }) { ep ->
+                                val uniqueEpisodes = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(episodesToDisplay) {
+                                    it.id ?: it.episode_number
+                                }
+                                items(uniqueEpisodes, key = { "${selectedSeasonNumber}_${isEpisodeOrderDescending}_${it.id ?: it.episode_number}" }) { ep ->
                                     val epImageModel = remember(ep.still_path, anime.bannerImage, anime.coverImage) {
                                         val path = ep.still_path
                                         when {
@@ -1671,7 +1674,8 @@ fun AnimeDetailsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp)
                         ) {
-                            items(recommendations, key = { it.id }) { recAnime ->
+                            val uniqueRecs = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(recommendations) { it.id }
+                            items(uniqueRecs, key = { it.id }) { recAnime ->
                                 AnimeCard(
                                     anime = recAnime,
                                     index = 0,
@@ -1863,6 +1867,57 @@ fun AnimeDetailsScreen(
             "tmdb://$schemeType/${anime.id}/$downloadTargetSeason/$downloadTargetEpisode"
         }
 
+        val bulkEpisodes = remember(
+            anime.id,
+            anime.seasonsData,
+            anime.seasons,
+            anime.episodes,
+            seasonEpisodes,
+            downloadTargetSeason,
+            isMovieItem,
+            schemeType
+        ) {
+            if (isMovieItem) {
+                emptyList()
+            } else {
+                val sKey = downloadTargetSeason.toString()
+                val workerList = anime.seasonsData?.get(sKey)
+                when {
+                    !workerList.isNullOrEmpty() -> workerList.map { ep ->
+                        com.example.ui.components.BulkEpisodeItem(
+                            episodeNumber = ep.epNum,
+                            seasonNumber = downloadTargetSeason,
+                            title = "Episode ${ep.epNum}",
+                            pageUrl = (ep.server1 ?: ep.server2)?.takeIf { it.isNotBlank() }
+                                ?: "tmdb://$schemeType/${anime.id}/$downloadTargetSeason/${ep.epNum}"
+                        )
+                    }
+                    seasonEpisodes.isNotEmpty() -> seasonEpisodes.map { ep ->
+                        com.example.ui.components.BulkEpisodeItem(
+                            episodeNumber = ep.episode_number,
+                            seasonNumber = downloadTargetSeason,
+                            title = ep.name?.takeIf { it.isNotBlank() } ?: "Episode ${ep.episode_number}",
+                            pageUrl = "tmdb://$schemeType/${anime.id}/$downloadTargetSeason/${ep.episode_number}"
+                        )
+                    }
+                    else -> {
+                        val seasonCount = anime.seasons?.firstOrNull { it.season_number == downloadTargetSeason }?.episode_count
+                            ?.takeIf { it > 0 }
+                            ?: anime.episodes?.takeIf { it > 0 }
+                            ?: 1
+                        (1..seasonCount).map { epNum ->
+                            com.example.ui.components.BulkEpisodeItem(
+                                episodeNumber = epNum,
+                                seasonNumber = downloadTargetSeason,
+                                title = "Episode $epNum",
+                                pageUrl = "tmdb://$schemeType/${anime.id}/$downloadTargetSeason/$epNum"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         DownloadOptionsBottomSheet(
             visible = showDownloadSheet,
             onDismiss = { showDownloadSheet = false },
@@ -1874,7 +1929,10 @@ fun AnimeDetailsScreen(
             thumbnail = anime.bannerImage ?: anime.coverImage?.displayImage,
             pageUrl = effectivePageUrl,
             currentServerName = if (selectedPlayerType.equals("DIRECT", ignoreCase = true)) "Direct HD" else selectedPlayerType,
-            isMovie = isMovieItem
+            isMovie = isMovieItem,
+            episodeList = bulkEpisodes,
+            audioDubs = movieBoxDubs,
+            activeDubSubjectId = anime.rawId.orEmpty()
         )
     }
 }

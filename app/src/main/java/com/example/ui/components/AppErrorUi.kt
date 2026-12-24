@@ -83,7 +83,19 @@ object AppErrorFormatter {
         if (throwable == null) {
             return fromRawMessage(null, fallbackContext)
         }
-        return when (throwable) {
+        val rootCause = generateSequence(throwable) { it.cause }
+            .take(4)
+            .firstOrNull {
+                it is StorageFullException ||
+                    it is UnknownHostException ||
+                    it is SocketTimeoutException ||
+                    it is ConnectException ||
+                    it is SocketException ||
+                    it is EOFException ||
+                    it is SSLException ||
+                    it is StreamExtractionException
+            } ?: throwable
+        return when (rootCause) {
             is StorageFullException -> AppErrorInfo(
                 title = "Storage Almost Full",
                 message = "Your device has less than 50 MB of free space left to save this download.",
@@ -112,7 +124,7 @@ object AppErrorFormatter {
                 category = AppErrorCategory.OFFLINE,
                 badgeText = "INTERRUPTED"
             )
-            is StreamExtractionException -> fromRawMessage(throwable.message, "stream")
+            is StreamExtractionException -> fromRawMessage(rootCause.message, "stream")
             else -> fromRawMessage(throwable.localizedMessage ?: throwable.message, fallbackContext)
         }
     }

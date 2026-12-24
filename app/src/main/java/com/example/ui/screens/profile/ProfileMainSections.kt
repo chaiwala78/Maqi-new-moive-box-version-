@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -468,7 +469,15 @@ fun ProfileContinueWatchingSection(
                             onPlayItem(item)
                         }
                 ) {
-                    val isMovie = item.animeId >= 10_000_000 || item.episodeTitle.contains("Movie", ignoreCase = true)
+                    val isMb = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(item.animeId)
+                    val mbResolved = if (isMb) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(item.animeId) else null
+                    val isMovie = when {
+                        mbResolved != null -> !mbResolved.isSeries
+                        item.episodeTitle.contains("Movie", ignoreCase = true) ||
+                            item.episodeTitle.contains("Film", ignoreCase = true) -> true
+                        isMb -> false
+                        else -> item.animeId >= 10_000_000
+                    }
                     val remainingSeconds = (item.totalSeconds - item.progressSeconds).coerceAtLeast(0)
                     val timeLeftText = if (item.totalSeconds <= 0) "Resume" else if (remainingSeconds >= 3600) "${remainingSeconds / 3600}h left" else "${(remainingSeconds / 60).coerceAtLeast(1)}m left"
 
@@ -704,6 +713,20 @@ fun ProfileSettingsGroup(
         border = BorderStroke(1.dp, CardBorderColor)
     ) {
         Column {
+            var showRequestDialog by remember { mutableStateOf(false) }
+
+            ProfileRowWithIconAndText(
+                title = stringResource(R.string.title_request_content),
+                subtitle = stringResource(R.string.subtitle_request_content),
+                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                onClick = {
+                    triggerHaptic()
+                    showRequestDialog = true
+                }
+            )
+
+            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
+
             ProfileRowWithIconAndText(
                 title = stringResource(R.string.title_user_guide),
                 subtitle = stringResource(R.string.subtitle_user_guide),
@@ -744,6 +767,16 @@ fun ProfileSettingsGroup(
                     onOpenSubScreen("DEVELOPERS")
                 }
             )
+
+            if (showRequestDialog) {
+                com.example.ui.components.ReportRequestDialog(
+                    initialKind = "request",
+                    onDismiss = { showRequestDialog = false },
+                    onSubmitted = { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
         }
     }
 

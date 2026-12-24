@@ -148,7 +148,7 @@ object ProfileSyncManager {
 
                     // Tag user ID and breadcrumb in Firebase Crashlytics
                     CrashlyticsManager.setUserId(uid)
-                    CrashlyticsManager.logBreadcrumb("User authenticated: $email ($uid)")
+                    CrashlyticsManager.logBreadcrumb("User authenticated: $uid")
 
                     sharedPrefs.edit()
                         .putBoolean("is_logged_in", true)
@@ -629,8 +629,12 @@ object ProfileSyncManager {
                                 auth.signInWithCredential(firebaseCredential).await()
                             }
                             val user = authResult.user
-                            val uid = user?.uid ?: "user_${System.currentTimeMillis()}"
-                            val userEmail = user?.email ?: googleIdTokenCredential.id
+                            val uid = user?.uid
+                            if (uid.isNullOrBlank()) {
+                                onFailure("Google Sign-In did not return a valid Firebase account. Please try again.")
+                                return@launch
+                            }
+                            val userEmail = user.email ?: googleIdTokenCredential.id
                             val userName = user?.displayName
                                 ?: googleIdTokenCredential.displayName
                                 ?: userEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
@@ -660,8 +664,7 @@ object ProfileSyncManager {
                             onFailure(friendlyMessage)
                         }
                     } else {
-                        val fallbackEmail = googleIdTokenCredential.id
-                        performLocalSimulation(context, fallbackEmail, onSuccess)
+                        onFailure("Google Sign-In did not return a valid Firebase token. Please try again.")
                     }
                 } else {
                     onFailure("Google credential format unrecognized.")
@@ -671,30 +674,6 @@ object ProfileSyncManager {
                 onFailure(e.localizedMessage ?: "Google Sign-In failed")
             }
         }
-    }
-
-    private fun performLocalSimulation(context: Context, email: String, onSuccess: () -> Unit) {
-        val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val dummyUid = "local_" + email.hashCode()
-
-        _isLoggedIn.value = true
-        _currentUserEmail.value = email
-        _currentUserUid.value = dummyUid
-
-        // Extract default display name from email
-        val baseName = email.substringBefore("@")
-        val formattedName = baseName.replaceFirstChar { it.uppercase() }
-
-        _displayName.value = sharedPrefs.getString("user_name", formattedName) ?: formattedName
-
-        sharedPrefs.edit()
-            .putBoolean("is_logged_in", true)
-            .putString("user_email", email)
-            .putString("user_uid", dummyUid)
-            .putString("user_name", _displayName.value)
-            .apply()
-
-        onSuccess()
     }
 
     fun fetchProfileOnce(context: Context, uid: String) {
@@ -741,9 +720,6 @@ object ProfileSyncManager {
 
                         updateLocalStateAndPrefs(context, name, bio, color)
                     }
-                }
-                .addOnCompleteListener {
-                    try { db.goOffline() } catch (_: Exception) {}
                 }
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching RTDB once: ${e.message}")
@@ -809,7 +785,7 @@ object ProfileSyncManager {
                 }
             }
 
-            // Write to RTDB (one-shot connection)
+            // Write to RTDB without killing global DB connection
             val db = firebaseDatabase
             if (db != null) {
                 try {
@@ -821,14 +797,11 @@ object ProfileSyncManager {
                         }
                         .addOnFailureListener { err ->
                             Log.e(TAG, "Error writing profile to RTDB", err)
-                            onSuccess()
-                        }
-                        .addOnCompleteListener {
-                            try { db.goOffline() } catch (_: Exception) {}
+                            onFailure(err.localizedMessage ?: "Saved locally, but cloud sync failed.")
                         }
                 } catch (e: Exception) {
                     Log.e(TAG, "RTDB write error", e)
-                    onSuccess()
+                    onFailure(e.localizedMessage ?: "Saved locally, but cloud sync failed.")
                 }
             } else {
                 onSuccess()
@@ -848,6 +821,13 @@ object ProfileSyncManager {
                 firebaseAuth?.signOut()
             } catch (e: Exception) {
                 Log.e(TAG, "Error signing out from FirebaseAuth: ${e.message}")
+            }
+        }
+        val appCtx = context.applicationContext
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                androidx.credentials.CredentialManager.create(appCtx)
+                    .clearCredentialState(androidx.credentials.ClearCredentialStateRequest())
             }
         }
 

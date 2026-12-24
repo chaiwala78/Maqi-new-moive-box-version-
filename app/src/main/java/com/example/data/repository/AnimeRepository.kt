@@ -727,6 +727,7 @@ class AnimeRepository(context: Context) {
 
     suspend fun getAnimeDetails(id: Int): Anime? = withContext(Dispatchers.IO) {
         try {
+            if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id)) return@withContext null
             val baseAnime = if (id >= 10_000_000) {
                 val realMovieId = id - 10_000_000
                 try {
@@ -868,6 +869,7 @@ class AnimeRepository(context: Context) {
 
     suspend fun getTmdbSimilar(id: Int, isMovie: Boolean, title: String? = null): List<Anime> = withContext(Dispatchers.IO) {
         try {
+            if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id)) return@withContext emptyList()
             val tmdbId = if (id >= 10_000_000) id - 10_000_000 else id
             var results: List<com.example.data.api.TmdbItem>? = null
 

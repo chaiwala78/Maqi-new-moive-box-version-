@@ -51,6 +51,7 @@ fun MediaPlayerScreen(
     playerType: String = "",
     animeId: Int? = null,
     isCleanMode: Boolean = false,
+    movieBoxDubs: List<com.example.data.moviebox.MovieBoxDubVariant> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -66,7 +67,52 @@ fun MediaPlayerScreen(
     val resolvedMovieBoxSubject = remember(effectiveAnimeId) {
         if (isMovieBoxTarget) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(effectiveAnimeId) else null
     }
+    var availableDubs by remember(effectiveAnimeId, movieBoxDubs) {
+        val cachedDubs = if (isMovieBoxTarget) {
+            com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(effectiveAnimeId)?.dubs.orEmpty()
+        } else emptyList()
+        val initial = when {
+            cachedDubs.size > 1 -> cachedDubs
+            movieBoxDubs.size > 1 -> movieBoxDubs
+            cachedDubs.isNotEmpty() -> cachedDubs
+            else -> movieBoxDubs
+        }
+        mutableStateOf(
+            com.example.data.moviebox.MovieBoxCatalogBridge.sortDubsForIndia(
+                initial,
+                resolvedMovieBoxSubject?.subjectId.orEmpty()
+            )
+        )
+    }
+    var activeDubSubjectId by remember(effectiveAnimeId) {
+        mutableStateOf(resolvedMovieBoxSubject?.subjectId.orEmpty())
+    }
+    var activeDubLanguage by remember(effectiveAnimeId) {
+        mutableStateOf<String?>(null)
+    }
     val activeProviderTag = if (isMovieBoxTarget) "MOVIEBOX_DIRECT" else "DIRECT"
+    var isPlayingOffline by remember { mutableStateOf(false) }
+
+    // Ensure dub variants are loaded even when player is launched directly from Home / Search / Continue Watching
+    LaunchedEffect(effectiveAnimeId, resolvedMovieBoxSubject?.subjectId) {
+        if (!isMovieBoxTarget) return@LaunchedEffect
+        val baseSubj = resolvedMovieBoxSubject ?: return@LaunchedEffect
+        if (availableDubs.size <= 1) {
+            com.example.data.moviebox.MovieBoxClient.fetchDetail(baseSubj).onSuccess { detail ->
+                com.example.data.moviebox.MovieBoxCatalogBridge.cacheDetail(effectiveAnimeId, detail)
+                val sorted = com.example.data.moviebox.MovieBoxCatalogBridge.sortDubsForIndia(
+                    detail.dubs,
+                    activeDubSubjectId.ifBlank { detail.subject.subjectId }
+                )
+                if (sorted.isNotEmpty()) {
+                    availableDubs = sorted
+                }
+                if (activeDubSubjectId.isBlank()) {
+                    activeDubSubjectId = detail.subject.subjectId
+                }
+            }
+        }
+    }
 
     // Track Guest & User Media Play Activity on Edge Telemetry Engine
     LaunchedEffect(title, activeProviderTag, seasonNumber, episodeNumber) {
@@ -103,16 +149,18 @@ fun MediaPlayerScreen(
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
             com.example.ui.theme.AppThemeConfig.applyImmersiveFullscreen(activity, true)
-            decorView.postDelayed({
+            val r1 = Runnable {
                 if (com.example.ui.theme.AppThemeConfig.isFullscreenPlayerActive.value) {
                     com.example.ui.theme.AppThemeConfig.applyImmersiveFullscreen(activity, true)
                 }
-            }, 120L)
-            decorView.postDelayed({
+            }
+            val r2 = Runnable {
                 if (com.example.ui.theme.AppThemeConfig.isFullscreenPlayerActive.value) {
                     com.example.ui.theme.AppThemeConfig.applyImmersiveFullscreen(activity, true)
                 }
-            }, 350L)
+            }
+            decorView.postDelayed(r1, 120L)
+            decorView.postDelayed(r2, 350L)
 
             @Suppress("DEPRECATION")
             val sysUiListener = android.view.View.OnSystemUiVisibilityChangeListener { visibility ->
@@ -137,6 +185,8 @@ fun MediaPlayerScreen(
             decorView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
             onDispose {
+                decorView.removeCallbacks(r1)
+                decorView.removeCallbacks(r2)
                 @Suppress("DEPRECATION")
                 decorView.setOnSystemUiVisibilityChangeListener(null)
                 try {
@@ -144,7 +194,7 @@ fun MediaPlayerScreen(
                 } catch (_: Exception) {}
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 com.example.util.PipManager.setVideoPlaying(activity, false)
-                onProgressUpdate(currentPlaybackSeconds, playbackDurationSeconds, activeProviderTag)
+                onProgressUpdate(currentPlaybackSeconds, playbackDurationSeconds, if (isPlayingOffline) "OFFLINE" else activeProviderTag)
                 com.example.ui.theme.AppThemeConfig.applyImmersiveFullscreen(activity, false)
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
@@ -152,7 +202,7 @@ fun MediaPlayerScreen(
             onDispose {
                 com.example.ui.theme.AppThemeConfig.isFullscreenPlayerActive.value = false
                 com.example.util.PipManager.setVideoPlaying(null, false)
-                onProgressUpdate(currentPlaybackSeconds, playbackDurationSeconds, activeProviderTag)
+                onProgressUpdate(currentPlaybackSeconds, playbackDurationSeconds, if (isPlayingOffline) "OFFLINE" else activeProviderTag)
             }
         }
     }
@@ -160,19 +210,14 @@ fun MediaPlayerScreen(
     val isMovie = when {
         resolvedMovieBoxSubject != null -> !resolvedMovieBoxSubject.isSeries
         isMovieBoxTarget && anime != null -> anime.status.equals("MOVIE", ignoreCase = true) || anime.type.equals("MOVIE", ignoreCase = true)
-        else -> anime?.isMovie ?: (animeId != null && animeId >= 10_000_000)
+        else -> anime?.isMovie ?: (animeId != null && !com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(animeId) && animeId >= 10_000_000)
     }
-    val tmdbId = if (animeId != null) {
-        if (animeId >= 10_000_000) animeId - 10_000_000 else animeId
-    } else if (anime != null) {
-        if (anime.id >= 10_000_000) anime.id - 10_000_000 else anime.id
-    } else {
-        100922
+    val tmdbId = when {
+        isMovieBoxTarget -> effectiveAnimeId
+        animeId != null -> if (animeId >= 10_000_000) animeId - 10_000_000 else animeId
+        anime != null -> if (anime.id >= 10_000_000) anime.id - 10_000_000 else anime.id
+        else -> 100922
     }
-
-    val preferredAudio = sharedPrefs.getString("audio_language", sharedPrefs.getString("zxc_dub_lang", "hi") ?: "hi") ?: "hi"
-    val preferredSubtitle = sharedPrefs.getString("subtitle_language", sharedPrefs.getString("nxsha_sub", "en") ?: "en") ?: "en"
-    val isAutoplay = sharedPrefs.getBoolean("playback_autoplay", sharedPrefs.getBoolean("zxc_autoplay", true))
 
     var directExtractResult by remember { mutableStateOf<ExtractResult?>(null) }
     var isDirectExtracting by remember { mutableStateOf(true) }
@@ -187,61 +232,71 @@ fun MediaPlayerScreen(
     }
 
     val animeDao = remember(context) { com.example.data.local.AnimeDatabase.getDatabase(context).animeDao() }
-    val allDbDownloads by animeDao.getAllDownloads().collectAsState(initial = emptyList())
-    val matchingOfflineDownload = remember(allDbDownloads, animeId, anime?.id, tmdbId, title, isMovie, seasonNumber, episodeNumber) {
+    val allDbDownloadsState by animeDao.getAllDownloads().collectAsState(initial = null)
+
+    // Direct Native Stream Extraction (checks verified offline download on IO BEFORE hitting network)
+    LaunchedEffect(effectiveAnimeId, tmdbId, isMovie, seasonNumber, episodeNumber, reloadKey, activeDubSubjectId, allDbDownloadsState != null) {
+        val dbDownloads = allDbDownloadsState ?: return@LaunchedEffect
         val rawId = animeId ?: anime?.id ?: 0
         val effSeason = if (isMovie) 1 else seasonNumber
         val effEp = if (isMovie) 1 else episodeNumber
         val effectiveTitle = (anime?.displayTitle?.takeIf { it.isNotBlank() } ?: title).trim()
+        val isSwitchedDub = activeDubSubjectId.isNotBlank() &&
+            resolvedMovieBoxSubject?.subjectId?.isNotBlank() == true &&
+            activeDubSubjectId != resolvedMovieBoxSubject.subjectId
 
-        allDbDownloads.firstOrNull { dl ->
-            val validFile = dl.state.equals("COMPLETED", ignoreCase = true) &&
-                dl.localM3u8Path.isNotBlank() &&
-                java.io.File(dl.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
-            if (!validFile) return@firstOrNull false
+        val matchingOfflineDownload = if (isSwitchedDub) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            dbDownloads.firstOrNull { dl ->
+                val isDone = dl.state.equals("COMPLETED", ignoreCase = true) || dl.state.equals("DONE", ignoreCase = true)
+                val validFile = isDone &&
+                    dl.localM3u8Path.isNotBlank() &&
+                    java.io.File(dl.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
+                if (!validFile) return@firstOrNull false
 
-            val idMatches = (rawId > 0 && dl.animeId == rawId) ||
-                (tmdbId > 0 && (dl.animeId == tmdbId || dl.animeId == tmdbId + 10_000_000)) ||
-                (effectiveTitle.isNotBlank() && dl.animeTitle.equals(effectiveTitle, ignoreCase = true))
+                val idMatches = (rawId > 0 && dl.animeId == rawId) ||
+                    (!isMovieBoxTarget && tmdbId > 0 && (dl.animeId == tmdbId || dl.animeId == tmdbId + 10_000_000)) ||
+                    (effectiveTitle.isNotBlank() && dl.animeTitle.equals(effectiveTitle, ignoreCase = true))
 
-            val epMatches = if (isMovie) {
-                dl.episodeTitle.equals("Full Movie", ignoreCase = true) || (dl.seasonNumber == 1 && dl.episodeNumber == 1)
-            } else {
-                dl.seasonNumber == effSeason && dl.episodeNumber == effEp
+                val epMatches = if (isMovie) {
+                    dl.episodeTitle.equals("Full Movie", ignoreCase = true) || (dl.seasonNumber == 1 && dl.episodeNumber == 1)
+                } else {
+                    dl.seasonNumber == effSeason && dl.episodeNumber == effEp
+                }
+                idMatches && epMatches
             }
-            idMatches && epMatches
         }
-    }
 
-    // Direct Native Stream Extraction (or instant Offline Playback if downloaded)
-    LaunchedEffect(effectiveAnimeId, tmdbId, isMovie, seasonNumber, episodeNumber, reloadKey, matchingOfflineDownload?.id) {
         if (matchingOfflineDownload != null) {
             val dl = matchingOfflineDownload
             val localFile = java.io.File(dl.localM3u8Path)
             val localUriStr = android.net.Uri.fromFile(localFile).toString()
-            val offlineSubtitles = mutableListOf<com.example.data.extractor.ExtractedSubtitleTrack>()
-            try {
-                val subMetaFile = java.io.File(dl.localDirPath, "subtitles.json")
-                if (subMetaFile.exists()) {
-                    val arr = org.json.JSONArray(subMetaFile.readText())
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val path = obj.optString("path", "")
-                        val file = java.io.File(path)
-                        if (file.exists() && file.length() > 0L) {
-                            offlineSubtitles.add(
-                                com.example.data.extractor.ExtractedSubtitleTrack(
-                                    lang = obj.optString("lang", "English"),
-                                    url = android.net.Uri.fromFile(file).toString(),
-                                    isDefault = obj.optBoolean("isDefault", i == 0)
+            val offlineSubtitles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val list = mutableListOf<com.example.data.extractor.ExtractedSubtitleTrack>()
+                try {
+                    val subMetaFile = java.io.File(dl.localDirPath, "subtitles.json")
+                    if (subMetaFile.exists()) {
+                        val arr = org.json.JSONArray(subMetaFile.readText())
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val path = obj.optString("path", "")
+                            val file = java.io.File(path)
+                            if (file.exists() && file.length() > 0L) {
+                                list.add(
+                                    com.example.data.extractor.ExtractedSubtitleTrack(
+                                        lang = obj.optString("lang", "English"),
+                                        url = android.net.Uri.fromFile(file).toString(),
+                                        isDefault = obj.optBoolean("isDefault", i == 0)
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+                list
+            }
 
             val isM3u8 = dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true)
+            isPlayingOffline = true
             directExtractResult = ExtractResult(
                 url = localUriStr,
                 headers = emptyMap(),
@@ -264,10 +319,23 @@ fun MediaPlayerScreen(
             return@LaunchedEffect
         }
 
+        isPlayingOffline = false
         isDirectExtracting = true
         directExtractResult = null
         overlayStepIndex = 2
-        overlayStatusText = "⚡ Connecting to Direct HD Stream..."
+        overlayStatusText = if (!activeDubLanguage.isNullOrBlank()) {
+            "Switching audio to $activeDubLanguage..."
+        } else {
+            "⚡ Connecting to Direct HD Stream..."
+        }
+
+        val targetDub = availableDubs.firstOrNull { it.subjectId == activeDubSubjectId && activeDubSubjectId.isNotBlank() }
+        val overrideSubj = if (targetDub != null && resolvedMovieBoxSubject != null) {
+            resolvedMovieBoxSubject.copy(
+                subjectId = targetDub.subjectId,
+                detailPath = targetDub.detailPath.ifBlank { resolvedMovieBoxSubject.detailPath }
+            )
+        } else null
 
         val extracted: ExtractResult? = com.example.data.moviebox.MovieBoxStreamBridge.resolveToExtractResult(
             localId = effectiveAnimeId,
@@ -275,6 +343,8 @@ fun MediaPlayerScreen(
             titleFallback = title,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
+            overrideSubject = overrideSubj,
+            audioLabelOverride = targetDub?.language ?: activeDubLanguage,
             onStatusUpdate = { statusMsg -> overlayStatusText = statusMsg }
         )
 
@@ -286,7 +356,7 @@ fun MediaPlayerScreen(
     }
 
     val handleClose = {
-        onProgressUpdate(currentPlaybackSeconds, playbackDurationSeconds, activeProviderTag)
+        onProgressUpdate(currentPlaybackSeconds, playbackDurationSeconds, if (isPlayingOffline) "OFFLINE" else activeProviderTag)
         onClose()
     }
 
@@ -355,7 +425,7 @@ fun MediaPlayerScreen(
                 onProgressUpdate = { curSec, durSec ->
                     currentPlaybackSeconds = curSec
                     playbackDurationSeconds = durSec
-                    onProgressUpdate(curSec, durSec, activeProviderTag)
+                    onProgressUpdate(curSec, durSec, if (isPlayingOffline) "OFFLINE" else activeProviderTag)
                 },
                 onSelectEpisode = { nextEp ->
                     onEpisodeClick(nextEp)
@@ -368,6 +438,14 @@ fun MediaPlayerScreen(
                 } else null,
                 isFullscreen = true,
                 onToggleFullscreen = null,
+                audioDubs = availableDubs,
+                selectedAudioDubSubjectId = activeDubSubjectId,
+                onSelectAudioDub = { dub ->
+                    if (dub.subjectId.isNotBlank() && dub.subjectId != activeDubSubjectId) {
+                        activeDubLanguage = dub.language
+                        activeDubSubjectId = dub.subjectId
+                    }
+                },
                 onBackClick = { handleClose() },
                 onError = {},
                 onDownloadClick = {
@@ -379,6 +457,20 @@ fun MediaPlayerScreen(
             if (showInPlayerDownloadSheet) {
                 val resolvedId = anime?.id ?: animeId ?: title.hashCode()
                 val mediaTypeTag = if (isMovie) "movie" else "tv"
+                val playerBulkEpisodes = remember(resolvedId, epCount, seasonNumber, isMovie, mediaTypeTag) {
+                    if (isMovie) {
+                        emptyList()
+                    } else {
+                        (1..epCount.coerceAtLeast(1)).map { epNum ->
+                            com.example.ui.components.BulkEpisodeItem(
+                                episodeNumber = epNum,
+                                seasonNumber = seasonNumber,
+                                title = "Episode $epNum",
+                                pageUrl = "tmdb://$mediaTypeTag/$resolvedId/$seasonNumber/$epNum"
+                            )
+                        }
+                    }
+                }
                 com.example.ui.components.DownloadOptionsBottomSheet(
                     visible = showInPlayerDownloadSheet,
                     onDismiss = { showInPlayerDownloadSheet = false },
@@ -391,7 +483,10 @@ fun MediaPlayerScreen(
                     pageUrl = "tmdb://$mediaTypeTag/$resolvedId/$seasonNumber/$episodeNumber",
                     currentServerName = activeDirectResult.sourceName,
                     isMovie = isMovie,
-                    preExtractedResult = activeDirectResult
+                    preExtractedResult = activeDirectResult,
+                    episodeList = playerBulkEpisodes,
+                    audioDubs = availableDubs,
+                    activeDubSubjectId = activeDubSubjectId
                 )
             }
         } else {

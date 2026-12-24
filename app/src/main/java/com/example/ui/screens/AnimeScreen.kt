@@ -102,6 +102,7 @@ fun AnimeScreen(
     onMovieGenreCardClick: (MovieGenreCard) -> Unit = {},
     onContinueWatchingPlay: (ContinueWatchingEntity) -> Unit = {},
     onDeleteContinueWatching: (ContinueWatchingEntity) -> Unit = {},
+    onMarkContinueWatchingWatched: (ContinueWatchingEntity) -> Unit = {},
     onSeeAllClick: (String, List<Anime>) -> Unit = { _, _ -> },
     animeCollectionShelves: List<com.example.data.moviebox.MobileFranchiseShelf> = emptyList(),
     onCollectionClick: (String, String) -> Unit = { _, _ -> },
@@ -554,7 +555,9 @@ fun AnimeScreen(
                                 ContinueWatchingSection(
                                     continueWatchingList = continueWatchingList,
                                     onPlayClick = onContinueWatchingPlay,
-                                    onDeleteClick = onDeleteContinueWatching
+                                    onDeleteClick = onDeleteContinueWatching,
+                                    onViewDetailsClick = { cw -> onAnimeClick(cw.animeId) },
+                                    onMarkWatchedClick = onMarkContinueWatchingWatched
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                             }
@@ -711,11 +714,16 @@ fun AnimeScreen(
                                 )
                             }
 
+                            val rowKeys = com.example.ui.components.DuplicateSafeLazyKeys.buildUniqueKeys(
+                                visibleChunked,
+                                "anim_row"
+                            ) { row -> row.firstOrNull()?.id ?: row.hashCode() }
                             items(
-                                items = visibleChunked,
-                                key = { row -> row.firstOrNull()?.id ?: row.hashCode() },
+                                count = visibleChunked.size,
+                                key = { idx -> rowKeys[idx] },
                                 contentType = { "animation_3col_row" }
-                            ) { rowItems ->
+                            ) { idx ->
+                                val rowItems = visibleChunked[idx]
                                 Row(
                                     modifier = Modifier
                                         .animateItem()
@@ -991,10 +999,6 @@ fun SeasonalAnimeRow(
         set.addAll(trendingList)
         set.addAll(popularList)
         animeCategories.values.forEach { set.addAll(it) }
-        // Fallback to reference mock data if empty
-        if (set.isEmpty()) {
-            set.addAll(com.example.data.model.ReferenceVideoData.ReferenceFeaturedList)
-        }
         set.toList()
     }
 
@@ -1248,9 +1252,6 @@ fun StudioSpotlightRow(
         set.addAll(trendingList)
         set.addAll(popularList)
         animeCategories.values.forEach { set.addAll(it) }
-        if (set.isEmpty()) {
-            set.addAll(com.example.data.model.ReferenceVideoData.ReferenceFeaturedList)
-        }
         set.toList()
     }
 
@@ -1542,10 +1543,15 @@ fun AnimeMovieGenreCardsSection(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
+            val movieCardKeys = com.example.ui.components.DuplicateSafeLazyKeys.buildUniqueKeys(
+                cards,
+                "movie_card"
+            ) { it.id }
             items(
-                items = cards,
-                key = { "movie_card_${it.id}" }
-            ) { card ->
+                count = cards.size,
+                key = { idx -> movieCardKeys[idx] }
+            ) { idx ->
+                val card = cards[idx]
                 val cardAccentColor = remember(card.accentColorHex) {
                     try {
                         Color(android.graphics.Color.parseColor(card.accentColorHex))

@@ -16,7 +16,7 @@ import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines. currentCoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -442,6 +442,22 @@ object AppUpdateService {
             updateDir.mkdirs()
         }
 
+        // Verify sufficient free disk space before streaming the APK to cache
+        val requiredBytes = (if (totalBytes > 0L) totalBytes else 15L * 1024 * 1024) + 20L * 1024 * 1024
+        val freeBytes = try {
+            android.os.StatFs(updateDir.absolutePath).availableBytes
+        } catch (_: Exception) {
+            Long.MAX_VALUE
+        }
+        if (freeBytes < requiredBytes) {
+            response.close()
+            _downloadState.value = DownloadProgressState(
+                isDownloading = false,
+                errorMessage = "Not enough storage space to download update. Please free up at least ${requiredBytes / (1024 * 1024)} MB."
+            )
+            return null
+        }
+
         val apkFile = File(updateDir, "MaQi-update.apk")
         if (apkFile.exists()) {
             apkFile.delete()
@@ -478,8 +494,8 @@ object AppUpdateService {
                     val progress = if (totalBytes > 0) {
                         (totalBytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                     } else {
-                        // Smooth pseudo-progress for chunked responses without Content-Length
-                        (totalBytesRead.toFloat() / (45f * 1024f * 1024f)).coerceIn(0.05f, 0.95f)
+                        // Smooth pseudo-progress for chunked responses without Content-Length (~12 MB typical APK)
+                        (totalBytesRead.toFloat() / (12f * 1024f * 1024f)).coerceIn(0.05f, 0.95f)
                     }
 
                     _downloadState.value = DownloadProgressState(
@@ -531,7 +547,48 @@ object AppUpdateService {
             return null
         }
 
+        // Verify downloaded APK belongs to this package and isn't a downgrade / corrupt archive
+        if (!isMatchingPackageApk(context, apkFile)) {
+            apkFile.delete()
+            _downloadState.value = DownloadProgressState(
+                isDownloading = false,
+                errorMessage = "Downloaded APK failed package integrity verification. Please try downloading via browser."
+            )
+            return null
+        }
+
         return apkFile
+    }
+
+    private fun isMatchingPackageApk(context: Context, apkFile: File): Boolean {
+        return try {
+            val archiveInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0) ?: return false
+            if (archiveInfo.packageName != context.packageName) {
+                Log.e(TAG, "APK package mismatch: expected=${context.packageName}, got=${archiveInfo.packageName}")
+                return false
+            }
+            val currentInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            val currentVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                currentInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                currentInfo.versionCode.toLong()
+            }
+            if (archiveVersion < currentVersion) {
+                Log.e(TAG, "APK version downgrade rejected: archive=$archiveVersion, current=$currentVersion")
+                return false
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "APK archive verification error: ${e.message}")
+            false
+        }
     }
 
     private fun isValidApkFile(file: File): Boolean {

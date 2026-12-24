@@ -403,7 +403,7 @@ fun ProfileAppearanceSheet(
                                     },
                                     modifier = Modifier.testTag("amoled_black_switch"),
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = if (activeTheme.uppercase() == "WHITE") Color(0xFF09090B) else Color.White,
+                                        checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
                                         uncheckedTrackColor = Color(0xFF1E293B),
@@ -519,7 +519,7 @@ fun ProfileAppearanceSheet(
                                     },
                                     modifier = Modifier.testTag("blur_effects_switch"),
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = if (activeTheme.uppercase() == "WHITE") Color(0xFF09090B) else Color.White,
+                                        checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
                                         uncheckedTrackColor = Color(0xFF1E293B),
@@ -568,7 +568,7 @@ fun ProfileAppearanceSheet(
                                     },
                                     modifier = Modifier.testTag("card_depth_switch"),
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = if (activeTheme.uppercase() == "WHITE") Color(0xFF09090B) else Color.White,
+                                        checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
                                         uncheckedTrackColor = Color(0xFF1E293B),
@@ -617,7 +617,7 @@ fun ProfileAppearanceSheet(
                                     },
                                     modifier = Modifier.testTag("aurora_mesh_switch"),
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = if (activeTheme.uppercase() == "WHITE") Color(0xFF09090B) else Color.White,
+                                        checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
                                         uncheckedTrackColor = Color(0xFF1E293B),
@@ -660,7 +660,7 @@ fun ProfileAppearanceSheet(
                                     },
                                     modifier = Modifier.testTag("show_labels_switch"),
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = if (activeTheme.uppercase() == "WHITE") Color(0xFF09090B) else Color.White,
+                                        checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
                                         uncheckedTrackColor = Color(0xFF1E293B),

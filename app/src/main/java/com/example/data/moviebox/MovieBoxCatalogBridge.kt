@@ -291,9 +291,14 @@ object MovieBoxCatalogBridge {
     fun buildSeasonEpisodes(detail: MovieBoxDetail, seasonNumber: Int): List<TmdbEpisode> {
         val season = detail.seasons.firstOrNull { it.seasonNumber == seasonNumber }
             ?: detail.seasons.firstOrNull()
-        val count = (season?.maxEpisodes ?: 1).coerceIn(1, 200)
         val thumb = detail.subject.backdropUrl.ifBlank { detail.subject.posterUrl }.ifBlank { null }
-        return (1..count).map { epNum ->
+        val epNumbers = if (!season?.availableEpisodes.isNullOrEmpty()) {
+            season!!.availableEpisodes.take(600)
+        } else {
+            val count = (season?.maxEpisodes ?: 1).coerceIn(1, 600)
+            (1..count).toList()
+        }
+        return epNumbers.map { epNum ->
             TmdbEpisode(
                 id = (seasonNumber * 1000) + epNum,
                 name = "Episode $epNum",

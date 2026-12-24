@@ -23,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Collections
+import java.util.Locale
 
 enum class DownloadState {
     QUEUED,
@@ -76,7 +77,23 @@ object DownloadManager {
     val activeDownloads: StateFlow<Map<String, DownloadProgress>> = _activeDownloads.asStateFlow()
 
     private val autoPausedByNetworkIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val pendingQueueIds = Collections.synchronizedList(mutableListOf<String>())
     private var networkLossDebounceJob: Job? = null
+
+    data class BatchDownloadRequest(
+        val animeId: Int,
+        val animeTitle: String,
+        val seasonNumber: Int,
+        val episodeNumber: Int,
+        val episodeTitle: String,
+        val thumbnail: String?,
+        val pageUrl: String,
+        val quality: String = "720p",
+        val language: String = "Default",
+        val directStreamUrl: String = "",
+        val headersJson: String = "",
+        val subtitlesJson: String = ""
+    )
 
     @Volatile
     private var isNetworkMonitoringInitialized = false
@@ -84,8 +101,19 @@ object DownloadManager {
     @Volatile
     private var isQueueRestored = false
 
-    fun generateDownloadId(animeId: Int, seasonNumber: Int, episodeNumber: Int, quality: String = "default"): String {
-        return "${animeId}_s${seasonNumber}_e${episodeNumber}_${quality}"
+    fun generateDownloadId(
+        animeId: Int,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        quality: String = "default",
+        language: String = "default"
+    ): String {
+        val safeLang = language.trim().lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "default" }
+        val base = "${animeId}_s${seasonNumber}_e${episodeNumber}_${quality}"
+        return if (safeLang == "default") base else "${base}_${safeLang}"
     }
 
     /**
@@ -264,15 +292,21 @@ object DownloadManager {
                         copy
                     }
                     if (toResume.isNotEmpty()) {
-                        Log.d(TAG, "Network restored: auto-resuming ${toResume.size} download(s)")
+                        Log.d(TAG, "Network restored (Wi-Fi/Mobile): auto-resuming ${toResume.size} download(s)")
                         managerScope.launch {
-                            delay(1200L) // Brief settle delay for DNS/TLS
+                            delay(800L) // Brief settle delay for DNS/TLS
                             toResume.forEach { id ->
                                 val item = _activeDownloads.value[id]
                                 if (item != null && (item.state == DownloadState.PAUSED || item.state == DownloadState.FAILED)) {
-                                    resumeDownload(appCtx, id)
+                                    enqueueExistingForQueue(appCtx, id)
                                 }
                             }
+                            triggerQueueDispatch(appCtx)
+                        }
+                    } else if (peekQueuedCount() > 0) {
+                        managerScope.launch {
+                            delay(600L)
+                            triggerQueueDispatch(appCtx)
                         }
                     }
                 }
@@ -302,11 +336,13 @@ object DownloadManager {
     ) {
         val appCtx = context.applicationContext
         initNetworkMonitor(appCtx)
-        val downloadId = generateDownloadId(animeId, seasonNumber, episodeNumber, quality)
+        val downloadId = generateDownloadId(animeId, seasonNumber, episodeNumber, quality, language)
         autoPausedByNetworkIds.remove(downloadId)
-        Log.d(TAG, "startDownload() called for $downloadId ($animeTitle S${seasonNumber}E${episodeNumber} $quality)")
+        Log.d(TAG, "startDownload() called for $downloadId ($animeTitle S${seasonNumber}E${episodeNumber} $quality $language)")
 
         val existing = _activeDownloads.value[downloadId]
+        val isSameSource = existing != null &&
+            (directStreamUrl.isBlank() || existing.directStreamUrl == directStreamUrl)
         val item = DownloadProgress(
             id = downloadId,
             animeId = animeId,
@@ -317,11 +353,11 @@ object DownloadManager {
             thumbnail = thumbnail,
             quality = quality,
             language = language,
-            progressPercent = existing?.progressPercent ?: 0,
-            completedSegments = existing?.completedSegments ?: 0,
-            totalSegments = existing?.totalSegments ?: 0,
-            downloadedBytes = existing?.downloadedBytes ?: 0L,
-            totalBytes = existing?.totalBytes ?: 0L,
+            progressPercent = if (isSameSource) existing?.progressPercent ?: 0 else 0,
+            completedSegments = if (isSameSource) existing?.completedSegments ?: 0 else 0,
+            totalSegments = if (isSameSource) existing?.totalSegments ?: 0 else 0,
+            downloadedBytes = if (isSameSource) existing?.downloadedBytes ?: 0L else 0L,
+            totalBytes = if (isSameSource) existing?.totalBytes ?: 0L else 0L,
             state = DownloadState.QUEUED,
             errorTitle = null,
             errorMessage = null,
@@ -332,38 +368,145 @@ object DownloadManager {
         )
 
         _activeDownloads.value = _activeDownloads.value + (downloadId to item)
+        synchronized(pendingQueueIds) {
+            if (!pendingQueueIds.contains(downloadId)) {
+                pendingQueueIds.add(downloadId)
+            }
+        }
         persistQueue(appCtx)
+        triggerQueueDispatch(appCtx)
+    }
 
-        val intent = Intent(appCtx, DownloadService::class.java).apply {
-            action = DownloadService.ACTION_START_DOWNLOAD
-            putExtra(DownloadService.EXTRA_DOWNLOAD_ID, downloadId)
-            putExtra(DownloadService.EXTRA_ANIME_ID, animeId)
-            putExtra(DownloadService.EXTRA_ANIME_TITLE, animeTitle)
-            putExtra(DownloadService.EXTRA_SEASON_NUMBER, seasonNumber)
-            putExtra(DownloadService.EXTRA_EPISODE_NUMBER, episodeNumber)
-            putExtra(DownloadService.EXTRA_EPISODE_TITLE, episodeTitle)
-            putExtra(DownloadService.EXTRA_THUMBNAIL, thumbnail)
-            putExtra(DownloadService.EXTRA_PAGE_URL, pageUrl)
-            putExtra(DownloadService.EXTRA_QUALITY, quality)
-            putExtra(DownloadService.EXTRA_LANGUAGE, language)
-            putExtra(DownloadService.EXTRA_DIRECT_STREAM_URL, directStreamUrl)
-            putExtra(DownloadService.EXTRA_HEADERS_JSON, headersJson)
-            putExtra(DownloadService.EXTRA_SUBTITLES_JSON, subtitlesJson)
+    /**
+     * Enqueues multiple episodes at once in exact order so they download sequentially
+     * one-by-one with zero unnecessary delay and a single foreground service dispatch.
+     */
+    fun enqueueBatchDownloads(context: Context, requests: List<BatchDownloadRequest>): Int {
+        if (requests.isEmpty()) return 0
+        val appCtx = context.applicationContext
+        initNetworkMonitor(appCtx)
+
+        val currentMap = _activeDownloads.value.toMutableMap()
+        var addedCount = 0
+
+        for (req in requests) {
+            val downloadId = generateDownloadId(
+                animeId = req.animeId,
+                seasonNumber = req.seasonNumber,
+                episodeNumber = req.episodeNumber,
+                quality = req.quality,
+                language = req.language
+            )
+            val existing = currentMap[downloadId]
+            if (existing != null && (
+                    existing.state == DownloadState.DOWNLOADING ||
+                        existing.state == DownloadState.EXTRACTING ||
+                        existing.state == DownloadState.QUEUED ||
+                        existing.state == DownloadState.COMPLETED
+                    )
+            ) {
+                continue
+            }
+
+            autoPausedByNetworkIds.remove(downloadId)
+            val isSameSource = existing != null &&
+                (req.directStreamUrl.isBlank() || existing.directStreamUrl == req.directStreamUrl)
+            currentMap[downloadId] = DownloadProgress(
+                id = downloadId,
+                animeId = req.animeId,
+                animeTitle = req.animeTitle,
+                seasonNumber = req.seasonNumber,
+                episodeNumber = req.episodeNumber,
+                episodeTitle = req.episodeTitle,
+                thumbnail = req.thumbnail,
+                quality = req.quality,
+                language = req.language,
+                progressPercent = if (isSameSource) existing?.progressPercent ?: 0 else 0,
+                speedFormatted = "Queued",
+                completedSegments = if (isSameSource) existing?.completedSegments ?: 0 else 0,
+                totalSegments = if (isSameSource) existing?.totalSegments ?: 0 else 0,
+                downloadedBytes = if (isSameSource) existing?.downloadedBytes ?: 0L else 0L,
+                totalBytes = if (isSameSource) existing?.totalBytes ?: 0L else 0L,
+                state = DownloadState.QUEUED,
+                errorTitle = null,
+                errorMessage = null,
+                pageUrl = req.pageUrl,
+                directStreamUrl = req.directStreamUrl,
+                headersJson = req.headersJson,
+                subtitlesJson = req.subtitlesJson
+            )
+            synchronized(pendingQueueIds) {
+                pendingQueueIds.remove(downloadId)
+                pendingQueueIds.add(downloadId)
+            }
+            addedCount++
         }
 
+        if (addedCount > 0) {
+            _activeDownloads.value = currentMap
+            persistQueue(appCtx)
+            triggerQueueDispatch(appCtx)
+            Log.d(TAG, "enqueueBatchDownloads() queued $addedCount episode(s) in order")
+        }
+        return addedCount
+    }
+
+    private fun enqueueExistingForQueue(appCtx: Context, downloadId: String) {
+        updateProgress(downloadId) {
+            it.copy(
+                state = DownloadState.QUEUED,
+                errorTitle = null,
+                errorMessage = null,
+                speedFormatted = "Queued"
+            )
+        }
+        synchronized(pendingQueueIds) {
+            if (!pendingQueueIds.contains(downloadId)) {
+                pendingQueueIds.add(downloadId)
+            }
+        }
+        persistQueue(appCtx)
+    }
+
+    internal fun popNextQueuedItem(): DownloadProgress? {
+        synchronized(pendingQueueIds) {
+            while (pendingQueueIds.isNotEmpty()) {
+                val nextId = pendingQueueIds.removeAt(0)
+                val item = _activeDownloads.value[nextId]
+                if (item != null && item.state == DownloadState.QUEUED) {
+                    return item
+                }
+            }
+            // Fallback: pick any QUEUED item in map insertion order
+            return _activeDownloads.value.values.firstOrNull { it.state == DownloadState.QUEUED }
+        }
+    }
+
+    internal fun removeFromPendingQueue(downloadId: String) {
+        synchronized(pendingQueueIds) {
+            pendingQueueIds.remove(downloadId)
+        }
+    }
+
+    internal fun peekQueuedCount(): Int {
+        return _activeDownloads.value.values.count { it.state == DownloadState.QUEUED }
+    }
+
+    internal fun triggerQueueDispatch(context: Context) {
+        val appCtx = context.applicationContext
+        val intent = Intent(appCtx, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_PROCESS_QUEUE
+        }
         try {
             ContextCompat.startForegroundService(appCtx, intent)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start DownloadService: ${e.message}")
-            val formatted = AppErrorFormatter.fromThrowable(e, "download")
-            updateProgress(downloadId) {
-                it.copy(
-                    state = DownloadState.FAILED,
-                    errorTitle = formatted.title,
-                    errorMessage = formatted.message
-                )
+            val isBgRestriction = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                e is android.app.ForegroundServiceStartNotAllowedException
+            if (isBgRestriction) {
+                Log.w(TAG, "Background FGS dispatch blocked by OS; keeping queued items ready")
+            } else {
+                Log.e(TAG, "Failed to dispatch DownloadService queue: ${e.message}")
             }
-            persistQueue(appCtx)
         }
     }
 
@@ -384,6 +527,7 @@ object DownloadManager {
             appCtx.startService(intent)
         } catch (_: Exception) {}
 
+        removeFromPendingQueue(downloadId)
         updateProgress(downloadId) {
             it.copy(
                 state = DownloadState.PAUSED,
@@ -429,47 +573,51 @@ object DownloadManager {
             return
         }
 
-        val intent = Intent(appCtx, DownloadService::class.java).apply {
-            action = DownloadService.ACTION_RESUME_DOWNLOAD
-            putExtra(DownloadService.EXTRA_DOWNLOAD_ID, downloadId)
-            putExtra(DownloadService.EXTRA_ANIME_ID, item.animeId)
-            putExtra(DownloadService.EXTRA_ANIME_TITLE, item.animeTitle)
-            putExtra(DownloadService.EXTRA_SEASON_NUMBER, item.seasonNumber)
-            putExtra(DownloadService.EXTRA_EPISODE_NUMBER, item.episodeNumber)
-            putExtra(DownloadService.EXTRA_EPISODE_TITLE, item.episodeTitle)
-            putExtra(DownloadService.EXTRA_THUMBNAIL, item.thumbnail)
-            putExtra(DownloadService.EXTRA_PAGE_URL, item.pageUrl)
-            putExtra(DownloadService.EXTRA_QUALITY, item.quality)
-            putExtra(DownloadService.EXTRA_LANGUAGE, item.language)
-            putExtra(DownloadService.EXTRA_DIRECT_STREAM_URL, item.directStreamUrl)
-            putExtra(DownloadService.EXTRA_HEADERS_JSON, item.headersJson)
-            putExtra(DownloadService.EXTRA_SUBTITLES_JSON, item.subtitlesJson)
-        }
-
         updateProgress(downloadId) {
             it.copy(
                 state = DownloadState.QUEUED,
                 errorTitle = null,
                 errorMessage = null,
-                speedFormatted = "Resuming..."
+                speedFormatted = "Queued"
             )
         }
-        persistQueue(appCtx)
-
-        try {
-            ContextCompat.startForegroundService(appCtx, intent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start resume service: ${e.message}")
-            val formatted = AppErrorFormatter.fromThrowable(e, "download")
-            updateProgress(downloadId) {
-                it.copy(
-                    state = DownloadState.FAILED,
-                    errorTitle = formatted.title,
-                    errorMessage = formatted.message
-                )
-            }
-            persistQueue(appCtx)
+        synchronized(pendingQueueIds) {
+            pendingQueueIds.remove(downloadId)
+            pendingQueueIds.add(0, downloadId)
         }
+        persistQueue(appCtx)
+        triggerQueueDispatch(appCtx)
+    }
+
+    /**
+     * Re-queues every FAILED download in episode order and dispatches the FIFO queue once.
+     */
+    fun retryAllFailedDownloads(context: Context): Int {
+        val appCtx = context.applicationContext
+        initNetworkMonitor(appCtx)
+        val failedItems = _activeDownloads.value.values
+            .filter { it.state == DownloadState.FAILED }
+            .sortedWith(compareBy<DownloadProgress> { it.animeId }.thenBy { it.seasonNumber }.thenBy { it.episodeNumber })
+        if (failedItems.isEmpty()) return 0
+
+        val updatedMap = _activeDownloads.value.toMutableMap()
+        failedItems.forEach { item ->
+            autoPausedByNetworkIds.remove(item.id)
+            updatedMap[item.id] = item.copy(
+                state = DownloadState.QUEUED,
+                errorTitle = null,
+                errorMessage = null,
+                speedFormatted = "Queued"
+            )
+            synchronized(pendingQueueIds) {
+                pendingQueueIds.remove(item.id)
+                pendingQueueIds.add(item.id)
+            }
+        }
+        _activeDownloads.value = updatedMap
+        persistQueue(appCtx)
+        triggerQueueDispatch(appCtx)
+        return failedItems.size
     }
 
     /**
@@ -489,6 +637,7 @@ object DownloadManager {
             } catch (_: Exception) {}
         }
 
+        removeFromPendingQueue(downloadId)
         val item = _activeDownloads.value[downloadId]
         updateProgress(downloadId) {
             it.copy(state = DownloadState.CANCELLED)

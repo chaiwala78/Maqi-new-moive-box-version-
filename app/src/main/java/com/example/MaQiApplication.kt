@@ -20,7 +20,7 @@ import okhttp3.OkHttpClient
 
 open class MaQiApplication : Application(), ImageLoaderFactory {
 
-    private val applicationScope = CoroutineScope(Dispatchers.IO)
+    private val applicationScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -76,10 +76,16 @@ open class MaQiApplication : Application(), ImageLoaderFactory {
 
     companion object {
         fun createImageLoader(context: Context): ImageLoader {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val isLowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 128
+            val httpCacheBytes = if (isLowRam) 48L * 1024 * 1024 else 80L * 1024 * 1024
+            val memPercent = if (isLowRam) 0.18 else 0.28
+            val diskCacheBytes = if (isLowRam) 90L * 1024 * 1024 else 150L * 1024 * 1024
+
             val imageHttpClient = OkHttpClient.Builder()
                 .dns(ResilientDns)
-                .cache(Cache(context.cacheDir.resolve("image_http_cache"), 80L * 1024 * 1024))
-                .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+                .cache(Cache(context.cacheDir.resolve("image_http_cache"), httpCacheBytes))
+                .connectionPool(ConnectionPool(if (isLowRam) 8 else 12, 5, TimeUnit.MINUTES))
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
@@ -90,14 +96,14 @@ open class MaQiApplication : Application(), ImageLoaderFactory {
                 .dispatcher(Dispatchers.IO)
                 .memoryCache {
                     MemoryCache.Builder(context)
-                        .maxSizePercent(0.28)
-                        .strongReferencesEnabled(true)
+                        .maxSizePercent(memPercent)
+                        .strongReferencesEnabled(!isLowRam)
                         .build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(context.cacheDir.resolve("image_cache"))
-                        .maxSizeBytes(150L * 1024 * 1024)
+                        .maxSizeBytes(diskCacheBytes)
                         .build()
                 }
                 .allowHardware(true)

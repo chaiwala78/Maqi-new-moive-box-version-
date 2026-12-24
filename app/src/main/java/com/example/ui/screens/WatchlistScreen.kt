@@ -251,7 +251,11 @@ fun WatchlistScreen(
                     val isAnimeItem = t == "anime" ||
                         t in listOf("releasing", "finished", "not_yet_released", "cancelled", "hiatus")
                     if (isAnimeItem) return 2
-                    val isMovieItem = t == "movie" || (t != "tv" && t != "series" && item.id >= 10_000_000)
+                    val isMb = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(item.id)
+                    val mbResolved = if (isMb) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(item.id) else null
+                    val isMovieItem = t == "movie" ||
+                        (isMb && mbResolved != null && !mbResolved.isSeries) ||
+                        (!isMb && t != "tv" && t != "series" && item.id >= 10_000_000)
                     return if (isMovieItem) 0 else 1
                 }
 
@@ -283,7 +287,8 @@ fun WatchlistScreen(
                         .fillMaxSize()
                         .testTag("watchlist_list_$page")
                 ) {
-                    items(filteredList, key = { it.id }) { item ->
+                    val uniqueFiltered = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(filteredList) { it.id }
+                    items(uniqueFiltered, key = { it.id }) { item ->
                         MaQiAshDisintegrationBox(
                             isDisintegrating = disintegratingItemId == item.id,
                             onDisintegrated = {
@@ -722,7 +727,9 @@ fun WatchlistItemCard(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Watch progress trackers
-                val isMovie = item.type?.equals("movie", ignoreCase = true) == true || (item.id >= 10_000_000 && item.totalEpisodes == 1)
+                val isMbItem = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(item.id)
+                val isMovie = item.type?.equals("movie", ignoreCase = true) == true ||
+                    (!isMbItem && item.id >= 10_000_000 && item.totalEpisodes == 1)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)

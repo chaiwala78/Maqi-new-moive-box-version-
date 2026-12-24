@@ -61,6 +61,7 @@ data class Anime(
     val effectiveTmdbId: Int
         get() {
             if (tmdbId != null && tmdbId > 0) return tmdbId
+            if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id)) return id
             return if (id >= 10_000_000) id - 10_000_000 else id
         }
 
@@ -74,10 +75,15 @@ data class Anime(
         get() = status?.replace("_", " ")?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "Unknown"
 
     val isMovie: Boolean
-        get() = if (!rawId.isNullOrBlank() || seasonsData != null) {
-            status?.lowercase() == "movie"
-        } else {
-            status?.lowercase() == "movie" || id >= 10_000_000
+        get() = when {
+            com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id) -> {
+                val resolved = com.example.data.moviebox.MovieBoxCatalogBridge.resolve(id)
+                resolved?.let { !it.isSeries }
+                    ?: status.equals("movie", ignoreCase = true)
+                    || type.equals("movie", ignoreCase = true)
+            }
+            !rawId.isNullOrBlank() || seasonsData != null -> status?.lowercase() == "movie"
+            else -> status?.lowercase() == "movie" || id >= 10_000_000
         }
 
     val displayScore: String

@@ -16,9 +16,12 @@ object MovieBoxStreamBridge {
         titleFallback: String? = null,
         seasonNumber: Int = 1,
         episodeNumber: Int = 1,
+        overrideSubject: MovieBoxSubject? = null,
+        audioLabelOverride: String? = null,
+        preferLegacyWebH5: Boolean = false,
         onStatusUpdate: ((String) -> Unit)? = null
     ): ExtractResult? {
-        var subject = if (MovieBoxCatalogBridge.isMovieBoxId(localId)) {
+        var subject = overrideSubject ?: if (MovieBoxCatalogBridge.isMovieBoxId(localId)) {
             MovieBoxCatalogBridge.resolve(localId)
         } else null
 
@@ -59,6 +62,46 @@ object MovieBoxStreamBridge {
         val effSeason = if (isSeries) seasonNumber.coerceAtLeast(1) else 0
         val effEpisode = if (isSeries) episodeNumber.coerceAtLeast(1) else 0
 
+        // Check Admin Panel stream override before hitting upstream servers
+        val mediaTypeKey = if (isSeries) "tv" else "movie"
+        val override = com.example.data.ops.AppOpsManager.findStreamOverride(
+            contentId = resolvedSubject.subjectId,
+            mediaType = mediaTypeKey,
+            season = if (isSeries) effSeason else null,
+            episode = if (isSeries) effEpisode else null
+        ) ?: com.example.data.ops.AppOpsManager.findStreamOverride(
+            contentId = localId.toString(),
+            mediaType = mediaTypeKey,
+            season = if (isSeries) effSeason else null,
+            episode = if (isSeries) effEpisode else null
+        )
+        val overrideUrl = override?.streamUrl?.takeIf { it.startsWith("http") }
+            ?: override?.mirrorUrl?.takeIf { it.startsWith("http") }
+        if (!overrideUrl.isNullOrBlank()) {
+            val lower = overrideUrl.lowercase()
+            val ovType = when {
+                lower.contains(".mpd") -> "dash"
+                lower.contains(".m3u8") -> "hls"
+                else -> "mp4"
+            }
+            val link = com.example.data.extractor.ExtractedStreamLink(
+                id = "ops_override_${override?.id.orEmpty()}",
+                name = "Official Direct HD",
+                quality = "HD",
+                url = overrideUrl,
+                type = ovType,
+                audio = "Original",
+                headers = mapOf("Referer" to MovieBoxClient.getActiveReferer())
+            )
+            return ExtractResult(
+                url = overrideUrl,
+                headers = link.headers,
+                streamLinks = listOf(link),
+                downloadLinks = listOf(link),
+                sourceName = "Official Direct HD"
+            )
+        }
+
         onStatusUpdate?.invoke(
             if (isSeries) "⚡ Loading S${effSeason}E${effEpisode} HD Stream..."
             else "⚡ Loading Direct HD Stream..."
@@ -76,7 +119,8 @@ object MovieBoxStreamBridge {
         val bundle = MovieBoxClient.fetchStreamsAndSubtitles(
             subject = effectiveSubject,
             season = effSeason,
-            episode = effEpisode
+            episode = effEpisode,
+            preferLegacyWebH5 = preferLegacyWebH5
         )
 
         val validStreams = bundle.streams.filter { it.url.isNotBlank() }
@@ -89,7 +133,7 @@ object MovieBoxStreamBridge {
             ?: validStreams.maxByOrNull { it.resolutionInt }
             ?: validStreams.first()
 
-        val audioHint = when {
+        val audioHint = audioLabelOverride?.takeIf { it.isNotBlank() } ?: when {
             resolvedSubject.title.contains("Hindi", ignoreCase = true) ||
                 resolvedSubject.country.contains("India", ignoreCase = true) -> "Hindi"
             resolvedSubject.country.contains("Korea", ignoreCase = true) -> "Korean"

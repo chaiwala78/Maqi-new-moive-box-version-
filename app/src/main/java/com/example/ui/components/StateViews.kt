@@ -183,7 +183,7 @@ fun GlobalErrorView(
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = brandRed,
-                    contentColor = PureWhite
+                    contentColor = LocalOnThemeColor.current
                 ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
@@ -315,7 +315,7 @@ fun GlobalEmptyStateView(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = brandRed,
-                        contentColor = PureWhite
+                        contentColor = LocalOnThemeColor.current
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier

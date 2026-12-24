@@ -392,7 +392,8 @@ fun ShortTvReelsScreen(
             val mediaSourceFactory = DefaultMediaSourceFactory(
                 DefaultDataSource.Factory(context, httpFactory)
             )
-            val mediaItem = buildReelsMediaItem(resolved.url, resolved.subtitleTracks)
+            val resolvedStreamType = resolved.streamLinks.firstOrNull { it.url == resolved.url }?.type
+            val mediaItem = buildReelsMediaItem(resolved.url, resolved.subtitleTracks, resolvedStreamType)
             exoPlayer.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = !isUserPaused
@@ -1054,9 +1055,16 @@ private fun ReelsRailButton(
 
 private fun buildReelsMediaItem(
     streamUrl: String,
-    subTracks: List<ExtractedSubtitleTrack>
+    subTracks: List<ExtractedSubtitleTrack>,
+    streamType: String? = null
 ): MediaItem {
     val builder = MediaItem.Builder().setUri(streamUrl)
+    val lowerStream = streamUrl.lowercase()
+    val lowerType = streamType?.lowercase().orEmpty()
+    when {
+        lowerType == "dash" || lowerStream.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+        lowerType == "hls" || lowerStream.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+    }
     if (subTracks.isNotEmpty()) {
         val configs = subTracks.mapIndexed { idx, sub ->
             val lowerUrl = sub.url.lowercase()

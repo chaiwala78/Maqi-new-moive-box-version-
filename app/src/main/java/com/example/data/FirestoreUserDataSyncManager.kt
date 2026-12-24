@@ -45,11 +45,7 @@ object FirestoreUserDataSyncManager {
     private const val CONTINUE_WATCHING_CLOUD_THROTTLE_MS = 90_000L
     private const val USER_LOGIN_STAMP_THROTTLE_MS = 12L * 60 * 60 * 1000L
 
-    // Flags to prevent echo loops when updating Room from Firestore snapshot
-    @Volatile
-    private var isUpdatingFromCloudWatchlist = false
-    @Volatile
-    private var isUpdatingFromCloudContinueWatching = false
+    // Snapshot listeners write directly to AnimeDao without invoking outbound sync methods, so no shared echo flag is needed.
 
     fun init(context: Context) {
         try {
@@ -133,6 +129,14 @@ object FirestoreUserDataSyncManager {
             t == "anime" || t in listOf("releasing", "finished", "not_yet_released", "cancelled", "hiatus") -> "anime"
             t == "movie" -> "movie"
             t == "tv" || t == "series" -> "tv"
+            com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id) -> {
+                val resolved = com.example.data.moviebox.MovieBoxCatalogBridge.resolve(id)
+                when {
+                    resolved != null && resolved.isSeries -> "tv"
+                    resolved != null && !resolved.isSeries -> "movie"
+                    else -> "tv"
+                }
+            }
             id >= 10_000_000 -> "movie"
             else -> "tv"
         }
@@ -149,19 +153,28 @@ object FirestoreUserDataSyncManager {
             val watchlistCol = db.collection("users").document(uid).collection("watchlist")
             val remoteDocs = watchlistCol.get().await()
 
+            val remoteMap = remoteDocs.documents.associateBy { it.id }
+
             // 1. Merge Local items -> Firestore (if not present or type/status/progress differs)
             val localItems = animeDao.getAllWatchlistOnce()
+            val localMap = localItems.associateBy { it.id }
+            val batch = db.batch()
+            var batchOps = 0
             for (local in localItems) {
                 val canonicalType = normalizeWatchlistType(local.id, local.type)
                 if (local.type != canonicalType) {
                     animeDao.addToWatchlist(local.copy(type = canonicalType))
                 }
                 val doc = watchlistCol.document(local.id.toString())
-                val remoteItem = remoteDocs.documents.firstOrNull { it.id == local.id.toString() }
+                val remoteItem = remoteMap[local.id.toString()]
                 val remoteType = remoteItem?.getString("type")
                 val remoteStatus = remoteItem?.getString("status")
                 val remoteProgress = remoteItem?.getLong("episodeProgress")?.toInt()
-                if (remoteItem == null || remoteType != canonicalType || remoteStatus != local.status || remoteProgress != local.episodeProgress) {
+                val shouldPushLocal = remoteItem == null ||
+                    remoteType != canonicalType ||
+                    (local.episodeProgress > (remoteProgress ?: 0)) ||
+                    (remoteStatus != local.status && local.addedAt >= (remoteItem.getLong("addedAt") ?: 0L))
+                if (shouldPushLocal) {
                     val data = hashMapOf(
                         "id" to local.id,
                         "title" to local.title,
@@ -169,16 +182,17 @@ object FirestoreUserDataSyncManager {
                         "bannerImage" to local.bannerImage,
                         "type" to canonicalType,
                         "status" to local.status,
-                        "episodeProgress" to local.episodeProgress,
+                        "episodeProgress" to maxOf(local.episodeProgress, remoteProgress ?: 0),
                         "totalEpisodes" to local.totalEpisodes,
                         "score" to local.score,
                         "addedAt" to local.addedAt
                     )
-                    doc.set(data, SetOptions.merge())
+                    batch.set(doc, data, SetOptions.merge())
+                    batchOps++
                 }
             }
 
-            // 2. Merge Remote items -> Local Room DB
+            // 2. Merge Remote items -> Local Room DB (without clobbering newer local progress)
             for (doc in remoteDocs.documents) {
                 val id = doc.getLong("id")?.toInt() ?: doc.id.toIntOrNull() ?: continue
                 val title = doc.getString("title") ?: ""
@@ -186,18 +200,23 @@ object FirestoreUserDataSyncManager {
                 val banner = doc.getString("bannerImage")
                 val rawType = doc.getString("type")
                 val canonicalType = normalizeWatchlistType(id, rawType)
-                val status = doc.getString("status") ?: "PLAN_TO_WATCH"
-                val episodeProgress = doc.getLong("episodeProgress")?.toInt() ?: 0
+                val remoteStatus = doc.getString("status") ?: "PLAN_TO_WATCH"
+                val remoteProgress = doc.getLong("episodeProgress")?.toInt() ?: 0
                 val totalEpisodes = doc.getLong("totalEpisodes")?.toInt()
                 val score = doc.getDouble("score") ?: 0.0
-                val addedAt = doc.getLong("addedAt") ?: System.currentTimeMillis()
+                val remoteAddedAt = doc.getLong("addedAt") ?: System.currentTimeMillis()
 
-                // Prefer local 'anime' type if local already knows it's an anime
-                val localExisting = localItems.firstOrNull { it.id == id }
+                val localExisting = localMap[id]
                 val finalType = if (localExisting?.type?.equals("anime", ignoreCase = true) == true) {
                     "anime"
                 } else {
                     canonicalType
+                }
+                val finalProgress = maxOf(localExisting?.episodeProgress ?: 0, remoteProgress)
+                val finalStatus = if (localExisting != null && localExisting.addedAt > remoteAddedAt) {
+                    localExisting.status
+                } else {
+                    remoteStatus
                 }
 
                 val entity = AnimeEntity(
@@ -206,16 +225,20 @@ object FirestoreUserDataSyncManager {
                     coverImage = cover,
                     bannerImage = banner,
                     type = finalType,
-                    status = status,
-                    episodeProgress = episodeProgress,
-                    totalEpisodes = totalEpisodes,
+                    status = finalStatus,
+                    episodeProgress = finalProgress,
+                    totalEpisodes = totalEpisodes ?: localExisting?.totalEpisodes,
                     score = score,
-                    addedAt = addedAt
+                    addedAt = maxOf(localExisting?.addedAt ?: 0L, remoteAddedAt)
                 )
                 animeDao.addToWatchlist(entity)
                 if (rawType != finalType) {
-                    watchlistCol.document(id.toString()).set(mapOf("type" to finalType), SetOptions.merge())
+                    batch.set(watchlistCol.document(id.toString()), mapOf("type" to finalType), SetOptions.merge())
+                    batchOps++
                 }
+            }
+            if (batchOps > 0) {
+                batch.commit().await()
             }
 
             // 3. Attach Real-time Snapshot Listener for live changes from other devices
@@ -241,7 +264,6 @@ object FirestoreUserDataSyncManager {
                     if (snapshots == null) return@addSnapshotListener
 
                     syncScope.launch {
-                        isUpdatingFromCloudWatchlist = true
                         try {
                             for (docChange in snapshots.documentChanges) {
                                 val doc = docChange.document
@@ -272,8 +294,6 @@ object FirestoreUserDataSyncManager {
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "Error applying remote watchlist changes: ${e.message}")
-                        } finally {
-                            isUpdatingFromCloudWatchlist = false
                         }
                     }
                 }
@@ -293,12 +313,18 @@ object FirestoreUserDataSyncManager {
             val cwCol = db.collection("users").document(uid).collection("continue_watching")
             val remoteDocs = cwCol.get().await()
 
-            // 1. Merge Local items -> Firestore
+            val remoteMap = remoteDocs.documents.associateBy { it.id }
+
+            // 1. Merge Local items -> Firestore (last-write-wins so offline progress is never reverted!)
             val localItems = animeDao.getAllContinueWatchingOnce()
+            val localMap = localItems.associateBy { it.animeId }
+            val batch = db.batch()
+            var batchOps = 0
             for (local in localItems) {
-                val doc = cwCol.document(local.animeId.toString())
-                val remoteItem = remoteDocs.documents.firstOrNull { it.id == local.animeId.toString() }
-                if (remoteItem == null) {
+                val remoteItem = remoteMap[local.animeId.toString()]
+                val remoteLastWatchedAt = remoteItem?.getLong("lastWatchedAt") ?: 0L
+                val isLocalNewer = remoteItem == null || local.lastWatchedAt > remoteLastWatchedAt
+                if (isLocalNewer) {
                     val data = hashMapOf(
                         "animeId" to local.animeId,
                         "title" to local.title,
@@ -312,13 +338,22 @@ object FirestoreUserDataSyncManager {
                         "lastWatchedAt" to local.lastWatchedAt,
                         "playerType" to local.playerType
                     )
-                    doc.set(data, SetOptions.merge())
+                    batch.set(cwCol.document(local.animeId.toString()), data, SetOptions.merge())
+                    batchOps++
                 }
             }
+            if (batchOps > 0) {
+                batch.commit().await()
+            }
 
-            // 2. Merge Remote items -> Local Room DB
+            // 2. Merge Remote items -> Local Room DB (only if remote is newer or missing locally)
             for (doc in remoteDocs.documents) {
                 val animeId = doc.getLong("animeId")?.toInt() ?: doc.id.toIntOrNull() ?: continue
+                val remoteLastWatchedAt = doc.getLong("lastWatchedAt") ?: 0L
+                val localExisting = localMap[animeId]
+                if (localExisting != null && localExisting.lastWatchedAt > remoteLastWatchedAt) {
+                    continue
+                }
                 val entity = ContinueWatchingEntity(
                     animeId = animeId,
                     title = doc.getString("title") ?: "",
@@ -329,7 +364,7 @@ object FirestoreUserDataSyncManager {
                     progressSeconds = doc.getLong("progressSeconds")?.toInt() ?: 0,
                     totalSeconds = doc.getLong("totalSeconds")?.toInt() ?: 0,
                     isAnime = doc.getBoolean("isAnime") ?: false,
-                    lastWatchedAt = doc.getLong("lastWatchedAt") ?: System.currentTimeMillis(),
+                    lastWatchedAt = if (remoteLastWatchedAt > 0L) remoteLastWatchedAt else System.currentTimeMillis(),
                     playerType = doc.getString("playerType") ?: ""
                 )
                 animeDao.saveContinueWatching(entity)
@@ -358,7 +393,6 @@ object FirestoreUserDataSyncManager {
                     if (snapshots == null) return@addSnapshotListener
 
                     syncScope.launch {
-                        isUpdatingFromCloudContinueWatching = true
                         try {
                             for (docChange in snapshots.documentChanges) {
                                 val doc = docChange.document
@@ -389,8 +423,6 @@ object FirestoreUserDataSyncManager {
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "Error applying remote continue watching changes: ${e.message}")
-                        } finally {
-                            isUpdatingFromCloudContinueWatching = false
                         }
                     }
                 }
@@ -406,7 +438,6 @@ object FirestoreUserDataSyncManager {
     // ==========================================
 
     fun onSaveWatchlist(entity: AnimeEntity) {
-        if (isUpdatingFromCloudWatchlist) return
         val uid = ProfileSyncManager.currentUserUid.value ?: return
         val db = firestore ?: return
 
@@ -435,7 +466,6 @@ object FirestoreUserDataSyncManager {
     }
 
     fun onDeleteWatchlist(id: Int) {
-        if (isUpdatingFromCloudWatchlist) return
         val uid = ProfileSyncManager.currentUserUid.value ?: return
         val db = firestore ?: return
 
@@ -458,8 +488,11 @@ object FirestoreUserDataSyncManager {
             try {
                 val col = db.collection("users").document(uid).collection("watchlist")
                 val docs = col.get().await()
-                for (doc in docs) {
-                    doc.reference.delete()
+                val chunks = docs.documents.chunked(400)
+                for (chunk in chunks) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to clear Firestore watchlist: ${e.message}")
@@ -468,7 +501,6 @@ object FirestoreUserDataSyncManager {
     }
 
     fun onSaveContinueWatching(entity: ContinueWatchingEntity) {
-        if (isUpdatingFromCloudContinueWatching) return
         val uid = ProfileSyncManager.currentUserUid.value ?: return
         val db = firestore ?: return
 
@@ -509,7 +541,6 @@ object FirestoreUserDataSyncManager {
     }
 
     fun onDeleteContinueWatching(animeId: Int) {
-        if (isUpdatingFromCloudContinueWatching) return
         val uid = ProfileSyncManager.currentUserUid.value ?: return
         val db = firestore ?: return
 
@@ -532,8 +563,11 @@ object FirestoreUserDataSyncManager {
             try {
                 val col = db.collection("users").document(uid).collection("continue_watching")
                 val docs = col.get().await()
-                for (doc in docs) {
-                    doc.reference.delete()
+                val chunks = docs.documents.chunked(400)
+                for (chunk in chunks) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to clear continue watching from Firestore: ${e.message}")
@@ -564,6 +598,7 @@ object FirestoreUserDataSyncManager {
         continueWatchingListener?.remove()
         watchlistListener = null
         continueWatchingListener = null
+        lastContinueWatchingCloudWrite.clear()
 
         syncScope.launch {
             try {

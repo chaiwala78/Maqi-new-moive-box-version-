@@ -50,6 +50,10 @@ import com.example.data.downloader.DownloadProgress
 import com.example.data.downloader.DownloadState
 import com.example.data.local.AnimeDatabase
 import com.example.data.local.DownloadedEpisodeEntity
+import com.example.ui.components.DownloadWatchStatus
+import com.example.ui.components.MaQiAshDisintegrationBox
+import com.example.ui.components.distinctBySafeKey
+import com.example.ui.components.resolveDownloadWatchStatus
 import com.example.ui.player.PlayerEpisodeItem
 import com.example.ui.theme.LocalThemeColor
 import com.example.ui.theme.MazzardFontFamily
@@ -94,6 +98,7 @@ fun DownloadsScreen(
     val animeDao = remember { AnimeDatabase.getDatabase(context).animeDao() }
 
     val allDbDownloads by animeDao.getAllDownloads().collectAsState(initial = emptyList())
+    val continueWatchingList by animeDao.getContinueWatchingList().collectAsState(initial = emptyList())
     val activeDownloadsMap by DownloadManager.activeDownloads.collectAsState()
 
     // Ensure any paused/interrupted downloads from disk queue are visible immediately
@@ -131,6 +136,7 @@ fun DownloadsScreen(
 
     var playingDownload by remember { mutableStateOf<DownloadedEpisodeEntity?>(null) }
     var itemToDelete by remember { mutableStateOf<DownloadedEpisodeEntity?>(null) }
+    var disintegratingDownloadId by remember { mutableStateOf<String?>(null) }
     var selectedFailedDownload by remember { mutableStateOf<DownloadProgress?>(null) }
     var collapsedActiveShows by remember { mutableStateOf(setOf<Int>()) }
     var expandedCompletedSeries by remember { mutableStateOf(setOf<Int>()) }
@@ -306,14 +312,55 @@ fun DownloadsScreen(
                         // ==========================================
                         if (activeList.isNotEmpty()) {
                             item {
-                                Text(
-                                    text = "DOWNLOADING (${activeList.size})",
-                                    color = Color(0xFF9E9FB2),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = MazzardFontFamily,
-                                    letterSpacing = 0.6.sp
-                                )
+                                val failedCount = activeList.count { it.state == DownloadState.FAILED }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "DOWNLOADING (${activeList.size})",
+                                        color = Color(0xFF9E9FB2),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = MazzardFontFamily,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                    if (failedCount >= 2) {
+                                        Surface(
+                                            onClick = {
+                                                val retried = DownloadManager.retryAllFailedDownloads(context)
+                                                if (retried > 0) {
+                                                    com.example.ui.components.MaQiToaster.info("Retrying $retried downloads...")
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            color = themeColor.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, themeColor.copy(alpha = 0.45f)),
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Refresh,
+                                                    contentDescription = "Retry All",
+                                                    tint = themeColor,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Retry All ($failedCount)",
+                                                    color = themeColor,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = MazzardFontFamily
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             groupedActive.forEach { (animeId, showDownloads) ->
@@ -340,7 +387,8 @@ fun DownloadsScreen(
                                 }
 
                                 if (isExpanded || showDownloads.size == 1) {
-                                    items(showDownloads, key = { "in_prog_${it.id}" }) { item ->
+                                    val uniqueActive = showDownloads.distinctBySafeKey { it.id }
+                                    items(uniqueActive, key = { "in_prog_${it.id}" }) { item ->
                                         InProgressEpisodeDetailRow(
                                             progress = item,
                                             showFullTitle = showDownloads.size == 1,
@@ -412,37 +460,73 @@ fun DownloadsScreen(
                                     }
 
                                     if (isSeriesExpanded) {
-                                        items(sortedEps, key = { "completed_ep_${it.id}" }) { epItem ->
+                                        val uniqueSeriesEps = sortedEps.distinctBySafeKey { it.id }
+                                        items(uniqueSeriesEps, key = { "completed_ep_${it.id}" }) { epItem ->
+                                            val watchStatus = remember(epItem.id, epItem.seasonNumber, epItem.episodeNumber, continueWatchingList) {
+                                                resolveDownloadWatchStatus(epItem, continueWatchingList)
+                                            }
+                                            MaQiAshDisintegrationBox(
+                                                isDisintegrating = disintegratingDownloadId == epItem.id,
+                                                onDisintegrated = {
+                                                    DownloadManager.deleteDownload(context, epItem)
+                                                    if (disintegratingDownloadId == epItem.id) {
+                                                        disintegratingDownloadId = null
+                                                    }
+                                                    com.example.ui.components.MaQiToaster.info("Download deleted")
+                                                },
+                                                accentColor = themeColor,
+                                                modifier = Modifier.animateItem()
+                                            ) {
+                                                CompletedDownloadCard(
+                                                    item = epItem,
+                                                    themeColor = themeColor,
+                                                    isIndented = true,
+                                                    watchStatus = watchStatus,
+                                                    onClick = {
+                                                        if (isValidDownloadedEntity(epItem)) {
+                                                            playingDownload = epItem
+                                                        } else {
+                                                            com.example.ui.components.MaQiToaster.error("Local file not found on disk")
+                                                        }
+                                                    },
+                                                    onDelete = { itemToDelete = epItem }
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val uniqueSingles = sortedEps.distinctBySafeKey { it.id }
+                                    items(uniqueSingles, key = { "completed_single_${it.id}" }) { item ->
+                                        val watchStatus = remember(item.id, item.seasonNumber, item.episodeNumber, continueWatchingList) {
+                                            resolveDownloadWatchStatus(item, continueWatchingList)
+                                        }
+                                        MaQiAshDisintegrationBox(
+                                            isDisintegrating = disintegratingDownloadId == item.id,
+                                            onDisintegrated = {
+                                                DownloadManager.deleteDownload(context, item)
+                                                if (disintegratingDownloadId == item.id) {
+                                                    disintegratingDownloadId = null
+                                                }
+                                                com.example.ui.components.MaQiToaster.info("Download deleted")
+                                            },
+                                            accentColor = themeColor,
+                                            modifier = Modifier.animateItem()
+                                        ) {
                                             CompletedDownloadCard(
-                                                item = epItem,
+                                                item = item,
                                                 themeColor = themeColor,
-                                                isIndented = true,
+                                                isIndented = false,
+                                                watchStatus = watchStatus,
                                                 onClick = {
-                                                    if (isValidDownloadedEntity(epItem)) {
-                                                        playingDownload = epItem
+                                                    if (isValidDownloadedEntity(item)) {
+                                                        playingDownload = item
                                                     } else {
                                                         com.example.ui.components.MaQiToaster.error("Local file not found on disk")
                                                     }
                                                 },
-                                                onDelete = { itemToDelete = epItem }
+                                                onDelete = { itemToDelete = item }
                                             )
                                         }
-                                    }
-                                } else {
-                                    items(sortedEps, key = { "completed_single_${it.id}" }) { item ->
-                                        CompletedDownloadCard(
-                                            item = item,
-                                            themeColor = themeColor,
-                                            isIndented = false,
-                                            onClick = {
-                                                if (isValidDownloadedEntity(item)) {
-                                                    playingDownload = item
-                                                } else {
-                                                    com.example.ui.components.MaQiToaster.error("Local file not found on disk")
-                                                }
-                                            },
-                                            onDelete = { itemToDelete = item }
-                                        )
                                     }
                                 }
                             }
@@ -483,9 +567,8 @@ fun DownloadsScreen(
                 confirmButton = {
                     Button(
                         onClick = {
-                            DownloadManager.deleteDownload(context, item)
+                            disintegratingDownloadId = item.id
                             itemToDelete = null
-                            com.example.ui.components.MaQiToaster.info("Download deleted")
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252)),
                         shape = RoundedCornerShape(10.dp)
@@ -505,10 +588,20 @@ fun DownloadsScreen(
         if (selectedFailedDownload != null) {
             val failedItem = selectedFailedDownload!!
             val formattedErr = remember(failedItem.errorTitle, failedItem.errorMessage) {
-                com.example.ui.components.AppErrorFormatter.fromRawMessage(
-                    failedItem.errorMessage ?: failedItem.errorTitle,
-                    "download"
-                )
+                if (failedItem.errorTitle == "Server Unreachable" && !failedItem.errorMessage.isNullOrBlank()) {
+                    com.example.ui.components.AppErrorInfo(
+                        title = failedItem.errorTitle,
+                        message = failedItem.errorMessage,
+                        suggestion = "Tap Retry, or switch between Wi-Fi and mobile data.",
+                        category = com.example.ui.components.AppErrorCategory.SERVER_BUSY,
+                        badgeText = "UNREACHABLE"
+                    )
+                } else {
+                    com.example.ui.components.AppErrorFormatter.fromRawMessage(
+                        failedItem.errorMessage ?: failedItem.errorTitle,
+                        "download"
+                    )
+                }
             }
             com.example.ui.components.MaQiErrorDialog(
                 error = formattedErr,
@@ -865,75 +958,86 @@ private fun InProgressEpisodeDetailRow(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(if (isFailed) Color(0xFFFF5252).copy(alpha = 0.18f) else Color(0xFF1D1F30))
-                            .clickable {
-                                if (isPaused || isFailed) onResume() else onPause()
-                            },
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = {
+                            if (isPaused || isFailed) onResume() else onPause()
+                        }
                     ) {
-                        if (isExtracting) {
-                            CircularProgressIndicator(
-                                color = themeColor,
-                                strokeWidth = 2.2.dp,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        } else if (!isFailed) {
-                            CircularProgressIndicator(
-                                progress = { animatedProgress },
-                                color = if (isPaused) Color(0xFFFFB74D) else themeColor,
-                                trackColor = Color.White.copy(alpha = 0.12f),
-                                strokeWidth = 2.4.dp,
-                                strokeCap = StrokeCap.Round,
-                                modifier = Modifier.size(34.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (isFailed) Color(0xFFFF5252).copy(alpha = 0.18f) else Color(0xFF1D1F30)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isExtracting) {
+                                CircularProgressIndicator(
+                                    color = themeColor,
+                                    strokeWidth = 2.2.dp,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            } else if (!isFailed) {
+                                CircularProgressIndicator(
+                                    progress = { animatedProgress },
+                                    color = if (isPaused) Color(0xFFFFB74D) else themeColor,
+                                    trackColor = Color.White.copy(alpha = 0.12f),
+                                    strokeWidth = 2.4.dp,
+                                    strokeCap = StrokeCap.Round,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+
+                            Icon(
+                                imageVector = when {
+                                    isFailed -> Icons.Filled.Refresh
+                                    isPaused -> Icons.Filled.PlayArrow
+                                    else -> Icons.Filled.Pause
+                                },
+                                contentDescription = when {
+                                    isFailed -> "Retry"
+                                    isPaused -> "Resume"
+                                    else -> "Pause"
+                                },
+                                tint = when {
+                                    isFailed -> Color(0xFFFF6B6B)
+                                    isPaused -> Color(0xFFFFB74D)
+                                    else -> PureWhite
+                                },
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-
-                        Icon(
-                            imageVector = when {
-                                isFailed -> Icons.Filled.Refresh
-                                isPaused -> Icons.Filled.PlayArrow
-                                else -> Icons.Filled.Pause
-                            },
-                            contentDescription = when {
-                                isFailed -> "Retry"
-                                isPaused -> "Resume"
-                                else -> "Pause"
-                            },
-                            tint = when {
-                                isFailed -> Color(0xFFFF6B6B)
-                                isPaused -> Color(0xFFFFB74D)
-                                else -> PureWhite
-                            },
-                            modifier = Modifier.size(18.dp)
-                        )
                     }
 
                     IconButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .background(Color(0xFF1D1E2B), CircleShape)
+                        onClick = onCancel
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cancel Download",
-                            tint = Color(0xFFFF5252),
-                            modifier = Modifier.size(15.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(Color(0xFF1D1E2B), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cancel Download",
+                                tint = Color(0xFFFF5252),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }
 
             if (isFailed) {
                 Spacer(modifier = Modifier.height(10.dp))
-                val friendlyMessage = remember(progress.errorMessage) {
-                    com.example.ui.components.AppErrorFormatter.sanitizeMessage(progress.errorMessage, "download")
+                val friendlyMessage = remember(progress.errorTitle, progress.errorMessage) {
+                    if (progress.errorTitle == "Server Unreachable" && !progress.errorMessage.isNullOrBlank()) {
+                        progress.errorMessage
+                    } else {
+                        com.example.ui.components.AppErrorFormatter.sanitizeMessage(progress.errorMessage, "download")
+                    }
                 }
                 Row(
                     modifier = Modifier
@@ -1084,6 +1188,7 @@ private fun CompletedDownloadCard(
     item: DownloadedEpisodeEntity,
     themeColor: Color,
     isIndented: Boolean = false,
+    watchStatus: DownloadWatchStatus? = null,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1145,6 +1250,23 @@ private fun CompletedDownloadCard(
                         modifier = Modifier.size(16.dp)
                     )
                 }
+
+                if (watchStatus != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.5.dp)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(watchStatus.progressRatio)
+                                .height(3.5.dp)
+                                .background(if (watchStatus.isWatched) Color(0xFF4ADE80) else themeColor)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.width(13.dp))
@@ -1185,6 +1307,39 @@ private fun CompletedDownloadCard(
                     fontWeight = FontWeight.Medium,
                     fontFamily = MazzardFontFamily
                 )
+
+                if (watchStatus != null) {
+                    Spacer(modifier = Modifier.height(5.dp))
+                    val badgeColor = if (watchStatus.isWatched) Color(0xFF4ADE80) else themeColor
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = badgeColor.copy(alpha = 0.14f),
+                        border = BorderStroke(0.7.dp, badgeColor.copy(alpha = 0.42f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+                        ) {
+                            if (watchStatus.isWatched) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                            Text(
+                                text = watchStatus.statusLabel,
+                                color = badgeColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MazzardFontFamily,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             IconButton(

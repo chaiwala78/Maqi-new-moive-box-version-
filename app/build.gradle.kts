@@ -14,8 +14,8 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
-val appVersionCode = 7
-val appVersionName = "1.5.1"
+val appVersionCode = 8
+val appVersionName = "1.6"
 
 android {
   namespace = "com.example"
@@ -144,7 +144,7 @@ dependencies {
   // implementation(libs.firebase.ai)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor) // Unused; removed for APK size optimization
   // implementation(libs.moshi.kotlin) // Removed: all DTOs use moshi-kotlin-codegen; removes kotlin-reflect so R8 obfuscates class names
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
@@ -157,6 +157,7 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.exoplayer.dash)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

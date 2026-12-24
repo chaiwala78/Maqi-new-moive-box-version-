@@ -17,6 +17,8 @@
     <string name="section_support_community">सहायता एवं समुदाय</string>
     <string name="title_user_guide">उपयोगकर्ता गाइड</string>
     <string name="subtitle_user_guide">त्वरित शुरुआत मार्गदर्शिका</string>
+    <string name="title_request_content">फ़िल्म / एनीमे अनुरोध करें</string>
+    <string name="subtitle_request_content">कोई शीर्षक नहीं मिला? हमें बताएं</string>
     <string name="title_join_telegram">टेलीग्राम से जुड़ें</string>
     <string name="subtitle_join_telegram">अपडेट प्राप्त करें और चैट करें</string>
     <string name="title_developers">डेवलपर्स</string>

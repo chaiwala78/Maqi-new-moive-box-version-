@@ -88,6 +88,7 @@ fun HomeScreen(
     onPlayDemo: (Anime) -> Unit,
     onContinueWatchingPlay: (ContinueWatchingEntity) -> Unit = {},
     onDeleteContinueWatching: (ContinueWatchingEntity) -> Unit = {},
+    onMarkContinueWatchingWatched: (ContinueWatchingEntity) -> Unit = {},
     onToggleWatchlist: ((Anime) -> Unit)? = null,
     onSearchShortcut: () -> Unit,
     onSearchShortcutWithQuery: (String) -> Unit = {},
@@ -458,7 +459,7 @@ fun HomeScreen(
                                             .padding(top = 6.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(18.dp))
                             }
                         } else {
                             item(key = "hero_fallback_pills", contentType = "pills") {
@@ -481,9 +482,11 @@ fun HomeScreen(
                                 ContinueWatchingSection(
                                     continueWatchingList = continueWatchingList,
                                     onPlayClick = onContinueWatchingPlay,
-                                    onDeleteClick = onDeleteContinueWatching
+                                    onDeleteClick = onDeleteContinueWatching,
+                                    onViewDetailsClick = { cw -> onAnimeClick(cw.animeId) },
+                                    onMarkWatchedClick = onMarkContinueWatchingWatched
                                 )
-                                Spacer(modifier = Modifier.height(14.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                             }
                         }
 
@@ -500,7 +503,7 @@ fun HomeScreen(
                                     }
                                 }
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
 
                         // ==========================================

@@ -62,7 +62,8 @@ data class MovieBoxShelf(
 data class MovieBoxSeason(
     val seasonNumber: Int,
     val maxEpisodes: Int,
-    val resolutions: List<Int> = emptyList()
+    val resolutions: List<Int> = emptyList(),
+    val availableEpisodes: List<Int> = emptyList()
 )
 
 data class MovieBoxDubVariant(
@@ -104,6 +105,9 @@ data class MovieBoxStream(
 ) {
     val isHls: Boolean
         get() = format.equals("HLS", ignoreCase = true) || url.contains(".m3u8", ignoreCase = true)
+
+    val isDash: Boolean
+        get() = format.equals("DASH", ignoreCase = true) || url.contains(".mpd", ignoreCase = true)
 
     val formattedSize: String
         get() = when {
@@ -151,7 +155,11 @@ data class MovieBoxStreamBundle(
                     if (stream.formattedSize.isNotBlank()) " (${stream.formattedSize})" else "",
                 quality = stream.quality,
                 url = stream.url,
-                type = if (stream.isHls) "hls" else "mp4",
+                type = when {
+                    stream.isHls -> "hls"
+                    stream.isDash -> "dash"
+                    else -> "mp4"
+                },
                 audio = audioLabel,
                 headers = streamHeaders,
                 subtitles = mappedSubs,

@@ -96,7 +96,7 @@ fun LottieEmptyState(
                     onClick = onActionClick,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = brandRed,
-                        contentColor = PureWhite
+                        contentColor = com.example.ui.theme.LocalOnThemeColor.current
                     ),
                     shape = RoundedCornerShape(24.dp),
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)

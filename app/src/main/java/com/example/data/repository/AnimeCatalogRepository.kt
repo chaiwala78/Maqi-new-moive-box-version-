@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -86,7 +87,7 @@ class AnimeCatalogRepository(private val context: Context) {
             if (diskData.isNotEmpty()) {
                 // If stale (older than 24h), trigger background refresh non-blockingly
                 if (cache.isCacheStale()) {
-                    kotlinx.coroutines.CoroutineScope(Dispatchers.IO).run {
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
                         try {
                             refreshFromNetworkInternal()
                         } catch (e: Exception) {

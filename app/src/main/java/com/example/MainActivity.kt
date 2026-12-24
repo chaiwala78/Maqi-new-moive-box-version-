@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
@@ -240,6 +241,16 @@ class MainActivity : ComponentActivity() {
                         return trimmed.all { it.isLetterOrDigit() }
                     }
 
+                    fun safeNavigate(route: String) {
+                        runCatching {
+                            navController.navigate(route) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+
+                    val allowedStaticRoutes = setOf("home", "anime", "watchlist", "profile", "search", "login", "signup")
+
                     val dataUri = intent?.data
                     if (dataUri != null) {
                         val scheme = dataUri.scheme?.lowercase()
@@ -255,8 +266,7 @@ class MainActivity : ComponentActivity() {
                             val rawCollectionId = queryCollectionId ?: pathCollectionId
 
                             if (isValidParam(rawCollectionId)) {
-                                val validCollectionId = rawCollectionId!!.trim()
-                                navController.navigate("curated_collection/$validCollectionId")
+                                safeNavigate("curated_collection/${rawCollectionId!!.trim()}")
                                 return@LaunchedEffect
                             }
 
@@ -266,10 +276,9 @@ class MainActivity : ComponentActivity() {
                             val rawAnimeId = queryAnimeId ?: pathAnimeId
 
                             if (isValidParam(rawAnimeId)) {
-                                val validAnimeId = rawAnimeId!!.trim()
-                                val numId = validAnimeId.toIntOrNull()
-                                if (numId != null) {
-                                    navController.navigate("details/$numId")
+                                val numId = rawAnimeId!!.trim().toIntOrNull()
+                                if (numId != null && numId > 0) {
+                                    safeNavigate("details/$numId")
                                     return@LaunchedEffect
                                 }
                             }
@@ -279,22 +288,22 @@ class MainActivity : ComponentActivity() {
                     // Handle Intent Extras (from FCM Push Notifications or internal intents)
                     val extraCollectionId = intent?.getStringExtra("collectionId")
                     if (isValidParam(extraCollectionId)) {
-                        navController.navigate("curated_collection/${extraCollectionId!!.trim()}")
+                        safeNavigate("curated_collection/${extraCollectionId!!.trim()}")
                         return@LaunchedEffect
                     }
 
                     val animeIdStr = intent?.getStringExtra("animeId") ?: intent?.getStringExtra("id")
                     if (isValidParam(animeIdStr)) {
                         val numId = animeIdStr!!.trim().toIntOrNull()
-                        if (numId != null) {
-                            navController.navigate("details/$numId")
+                        if (numId != null && numId > 0) {
+                            safeNavigate("details/$numId")
                             return@LaunchedEffect
                         }
                     }
 
-                    val targetRoute = intent?.getStringExtra("route")
-                    if (!targetRoute.isNullOrBlank() && targetRoute.length <= 64 && targetRoute.matches(Regex("^[a-zA-Z0-9_/-]+$"))) {
-                        navController.navigate(targetRoute)
+                    val targetRoute = intent?.getStringExtra("route")?.trim()?.lowercase()
+                    if (!targetRoute.isNullOrBlank() && targetRoute in allowedStaticRoutes) {
+                        safeNavigate(targetRoute)
                     }
                 }
 
@@ -402,12 +411,48 @@ class MainActivity : ComponentActivity() {
 
                 val continueWatchingGlobal by viewModel.continueWatchingList.collectAsStateWithLifecycle()
 
+                val isDeviceBanned by com.example.data.ops.AppOpsManager.isDeviceBanned.collectAsStateWithLifecycle()
+                val deviceBanReason by com.example.data.ops.AppOpsManager.banReason.collectAsStateWithLifecycle()
+
                 if (showSplashScreen) {
                     SplashScreen(
                         onSplashFinished = {
                             showSplashScreen = false
                         }
                     )
+                } else if (isDeviceBanned) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .padding(32.dp)
+                            .testTag("device_banned_overlay"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Access restricted",
+                                tint = Color(0xFFFF5252),
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                text = "Access Restricted",
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = deviceBanReason.ifBlank { "This device has been restricted from accessing the app." },
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 14.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
                 } else if (activePlayerState != null && !isAppLocked) {
                     val pState = activePlayerState!!
                     
@@ -419,6 +464,10 @@ class MainActivity : ComponentActivity() {
 
                     val animeDetails by viewModel.selectedAnimeDetails.collectAsStateWithLifecycle()
                     val suggestedList by viewModel.trendingAnime.collectAsStateWithLifecycle()
+                    val playerMovieBoxDubs by viewModel.movieBoxDubs.collectAsStateWithLifecycle()
+                    val matchingPlayerDubs = remember(playerMovieBoxDubs, animeDetails?.id, pState.animeId) {
+                        if (animeDetails?.id == pState.animeId) playerMovieBoxDubs else emptyList()
+                    }
 
                     MediaPlayerScreen(
                         title = pState.title,
@@ -469,7 +518,8 @@ class MainActivity : ComponentActivity() {
                         seasonNumber = pState.seasonNumber,
                         playerType = pState.playerType,
                         animeId = pState.animeId,
-                        isCleanMode = pState.isCleanMode
+                        isCleanMode = pState.isCleanMode,
+                        movieBoxDubs = matchingPlayerDubs
                     )
                 } else if (activeShortReelsState != null && !isAppLocked) {
                     val reelsLaunch = activeShortReelsState!!
@@ -839,6 +889,9 @@ class MainActivity : ComponentActivity() {
                                     onDeleteContinueWatching = { cw ->
                                         viewModel.deleteContinueWatching(cw.animeId)
                                     },
+                                    onMarkContinueWatchingWatched = { cw ->
+                                        viewModel.markContinueWatchingAsWatched(cw)
+                                    },
                                     onToggleWatchlist = { media ->
                                         val alreadySaved = watchlist.any { it.id == media.id }
                                         if (alreadySaved) {
@@ -1012,6 +1065,9 @@ class MainActivity : ComponentActivity() {
                                     onRefresh = { viewModel.refreshAnimeScreenData() },
                                     onDeleteContinueWatching = { cw ->
                                         viewModel.deleteContinueWatching(cw.animeId)
+                                    },
+                                    onMarkContinueWatchingWatched = { cw ->
+                                        viewModel.markContinueWatchingAsWatched(cw)
                                     },
                                     onAnimeClick = { animeId ->
                                         currentRoute = "anime_details"
@@ -1358,11 +1414,15 @@ class MainActivity : ComponentActivity() {
                                         navController.popBackStack()
                                     },
                                     onAdjustWatchlist = { anime, status ->
-                                        val tmdbType = if (
-                                            anime.id >= 10_000_000 ||
+                                        val isMb = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime.id)
+                                        val mbResolved = if (isMb) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(anime.id) else null
+                                        val tmdbType = when {
                                             anime.status.equals("movie", ignoreCase = true) ||
-                                            anime.type.equals("movie", ignoreCase = true)
-                                        ) "movie" else "tv"
+                                                anime.type.equals("movie", ignoreCase = true) -> "movie"
+                                            mbResolved != null -> if (mbResolved.isSeries) "tv" else "movie"
+                                            !isMb && anime.id >= 10_000_000 -> "movie"
+                                            else -> "tv"
+                                        }
                                         viewModel.adjustWatchlist(anime, status, forceType = tmdbType)
                                         com.example.data.analytics.DeviceTelemetryManager.onGuestWatchlistAdded(context, anime.displayTitle)
                                     },

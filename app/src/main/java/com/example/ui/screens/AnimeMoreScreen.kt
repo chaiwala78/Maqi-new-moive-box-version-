@@ -160,14 +160,6 @@ fun AnimeMoreScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (sortedList.isNotEmpty()) {
-                        Text(
-                            text = "${sortedList.size} Anime Titles",
-                            color = LightGreyText.copy(alpha = 0.7f),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Normal
-                        )
-                    }
                 }
 
                 // Sort Dropdown Menu
@@ -297,8 +289,9 @@ fun AnimeMoreScreen(
                         .fillMaxSize()
                         .testTag("anime_more_grid")
                 ) {
+                    val uniqueSortedList = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(sortedList) { it.id }
                     items(
-                        items = sortedList,
+                        items = uniqueSortedList,
                         key = { anime -> anime.id }
                     ) { anime ->
                         val watchlistEntry = remember(watchlist, anime.id) {

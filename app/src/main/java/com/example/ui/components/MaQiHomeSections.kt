@@ -78,7 +78,7 @@ fun HomeHeroTextTabBar(
     LazyRow(
         state = rowState,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
@@ -88,13 +88,14 @@ fun HomeHeroTextTabBar(
         items(tabs, key = { it.name }) { tab ->
             val isSelected = tab == selectedCategory
             val textColor by animateColorAsState(
-                targetValue = if (isSelected) PureWhite else PureWhite.copy(alpha = 0.68f),
+                targetValue = if (isSelected) PureWhite else PureWhite.copy(alpha = 0.62f),
                 animationSpec = tween(180),
                 label = "hero_tab_text_${tab.name}"
             )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -105,14 +106,14 @@ fun HomeHeroTextTabBar(
                 Text(
                     text = tab.label,
                     color = textColor,
-                    fontSize = if (isSelected) 16.sp else 14.5.sp,
-                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                    fontSize = if (isSelected) 15.5.sp else 14.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     fontFamily = PlusJakartaSansFontFamily,
                     style = TextStyle(
                         shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.85f),
-                            offset = Offset(0f, 1.5f),
-                            blurRadius = 6f
+                            color = Color.Black.copy(alpha = 0.55f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 4f
                         )
                     ),
                     maxLines = 1
@@ -120,8 +121,8 @@ fun HomeHeroTextTabBar(
                 Spacer(modifier = Modifier.height(4.dp))
                 Box(
                     modifier = Modifier
-                        .width(if (isSelected) 22.dp else 0.dp)
-                        .height(2.5.dp)
+                        .width(if (isSelected) 18.dp else 0.dp)
+                        .height(2.dp)
                         .clip(CircleShape)
                         .background(if (isSelected) themeColor else Color.Transparent)
                 )
@@ -166,16 +167,16 @@ private fun MovieBoxSectionHeader(
                     .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "All",
-                    color = Color(0xFFB5B7C2),
-                    fontSize = 13.sp,
+                    text = "See all",
+                    color = Color(0xFF8C90A0),
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     fontFamily = MazzardFontFamily
                 )
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowRight,
                     contentDescription = "See all $title",
-                    tint = Color(0xFFB5B7C2),
+                    tint = Color(0xFF8C90A0),
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -204,7 +205,7 @@ fun MovieBoxCleanShelfRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 13.dp)
             .testTag("mb_clean_shelf_${title.lowercase().replace(" ", "_")}")
     ) {
         MovieBoxSectionHeader(
@@ -216,11 +217,11 @@ fun MovieBoxCleanShelfRow(
             }
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             items(
@@ -378,8 +379,8 @@ private fun MovieBoxCleanPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(160.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF15161C))
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF14151C))
         ) {
             AsyncImage(
                 model = anime.coverImage.displayImage,
@@ -392,26 +393,26 @@ private fun MovieBoxCleanPosterCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xB80A0B0F))
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.56f))
                         .padding(horizontal = 5.5.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "Hindi",
-                        color = PureWhite,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = PureWhite.copy(alpha = 0.92f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
                         fontFamily = MazzardFontFamily
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(7.dp))
         Text(
             text = anime.displayTitle,
-            color = Color(0xFFEAEBF0),
+            color = Color(0xFFDCDDE6),
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = MazzardFontFamily,
@@ -458,7 +459,7 @@ fun TabbedRankedShelfSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 13.dp)
             .testTag("tabbed_shelf_${sectionTitle.lowercase().replace(" ", "_")}")
     ) {
         MovieBoxSectionHeader(
@@ -471,58 +472,63 @@ fun TabbedRankedShelfSection(
             }
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
-        // Clean MovieBox inline sub-tabs (rounded subtle pill on active, clean muted text on inactive)
+        // Minimal editorial text sub-tabs with subtle underline (removes boxy pill clutter)
+        val accentColor = LocalThemeColor.current
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items(tabOrder, key = { "${sectionTitle}_sub_$it" }) { tab ->
                 val isSelected = tab == selectedTab
-                val bgColor by animateColorAsState(
-                    targetValue = if (isSelected) Color(0xFF282A34) else Color.Transparent,
-                    animationSpec = tween(160),
-                    label = "subtab_bg_$tab"
-                )
                 val txtColor by animateColorAsState(
-                    targetValue = if (isSelected) PureWhite else Color(0xFF9A9DA8),
+                    targetValue = if (isSelected) PureWhite else Color(0xFF7D8190),
                     animationSpec = tween(160),
                     label = "subtab_txt_$tab"
                 )
-                Box(
+                Column(
+                    horizontalAlignment = Alignment.Start,
                     modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(bgColor)
-                        .clickable {
+                        .minimumInteractiveComponentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
                             triggerHaptic()
                             selectedTab = tab
                             onSubTabSelected(tab)
                         }
-                        .padding(horizontal = 11.dp)
-                        .testTag("subtab_${sectionTitle.lowercase().replace(" ", "_")}_${tab.lowercase().replace(" ", "_")}"),
-                    contentAlignment = Alignment.Center
+                        .padding(vertical = 4.dp)
+                        .testTag("subtab_${sectionTitle.lowercase().replace(" ", "_")}_${tab.lowercase().replace(" ", "_")}")
                 ) {
                     Text(
                         text = tab,
                         color = txtColor,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         fontFamily = MazzardFontFamily,
                         maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(if (isSelected) 16.dp else 0.dp)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) accentColor else Color.Transparent)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         LazyRow(
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             itemsIndexed(
@@ -579,20 +585,23 @@ private fun RankedPosterCard(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Clean MovieBox top-left corner rank tag (1, 2, 3...)
+            // Subtle translucent corner rank badge (cuts solid neon box clutter)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .size(22.dp)
-                    .clip(RoundedCornerShape(bottomEnd = 8.dp))
-                    .background(rankBg),
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (rank <= 3) rankBg.copy(alpha = 0.88f) else Color.Black.copy(alpha = 0.62f)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "$rank",
                     color = if (rank == 3) Color.Black else PureWhite,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
                     fontFamily = PlusJakartaSansFontFamily
                 )
             }
@@ -601,26 +610,26 @@ private fun RankedPosterCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xB80A0B0F))
-                        .padding(horizontal = 5.5.dp, vertical = 2.dp)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "Hindi",
-                        color = PureWhite,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = PureWhite.copy(alpha = 0.90f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
                         fontFamily = MazzardFontFamily
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(7.dp))
         Text(
             text = anime.displayTitle,
-            color = Color(0xFFEAEBF0),
+            color = Color(0xFFDCDDE6),
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = MazzardFontFamily,
@@ -669,34 +678,28 @@ fun HomeCategoriesQuickStrip(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 12.dp)
             .testTag("home_categories_quick_strip")
     ) {
         MovieBoxSectionHeader(title = "Categories", showAllButton = false)
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(items, key = { it.label }) { item ->
-                val shape = RoundedCornerShape(10.dp)
-                Box(
-                    contentAlignment = Alignment.CenterStart,
+                val shape = RoundedCornerShape(50)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier
-                        .width(108.dp)
-                        .height(48.dp)
+                        .minimumInteractiveComponentSize()
+                        .height(38.dp)
                         .clip(shape)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    item.tint.copy(alpha = 0.85f),
-                                    Color(0xFF16171E)
-                                )
-                            )
-                        )
-                        .border(0.75.dp, Color.White.copy(alpha = 0.10f), shape)
+                        .background(Color(0xFF14161E))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.08f), shape)
                         .bouncyClickable(pressedScale = 0.94f) {
                             triggerHaptic()
                             if (item.targetTab != null) {
@@ -705,14 +708,20 @@ fun HomeCategoriesQuickStrip(
                                 onQuickSeeAllClick(item.label)
                             }
                         }
-                        .padding(horizontal = 12.dp)
+                        .padding(horizontal = 14.dp)
                         .testTag("quick_cat_${item.label.lowercase().replace(" ", "_")}")
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(item.tint.copy(alpha = 0.95f))
+                    )
                     Text(
                         text = item.label,
-                        color = PureWhite,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE2E4EC),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
                         fontFamily = MazzardFontFamily,
                         maxLines = 1
                     )
@@ -1029,13 +1038,13 @@ fun PopularMixSquareRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 12.dp)
             .testTag("home_popular_mix_row_${title.lowercase().replace(" ", "_")}")
     ) {
         Text(
             text = title,
             color = PureWhite,
-            fontSize = 16.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = PlusJakartaSansFontFamily,
             maxLines = 1,
@@ -1045,7 +1054,7 @@ fun PopularMixSquareRow(
                 .padding(horizontal = 16.dp)
         )
 
-        Spacer(modifier = Modifier.height(7.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -1323,10 +1332,8 @@ fun StackedCompactShelfRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF14151B))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
                                 .bouncyClickable(pressedScale = 0.97f) { onAnimeClick(anime.id) }
-                                .padding(6.dp)
+                                .padding(vertical = 3.dp, horizontal = 2.dp)
                                 .testTag("compact_stack_card_${anime.id}")
                         ) {
                             AsyncImage(
@@ -1520,12 +1527,12 @@ fun IndiaRankingChartsStrip(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 12.dp)
             .testTag("india_ranking_charts_strip")
     ) {
         MovieBoxSectionHeader(title = "Top Charts", showAllButton = false)
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -1535,36 +1542,39 @@ fun IndiaRankingChartsStrip(
                 items = charts,
                 key = { _, pair -> "chart_${pair.first}" }
             ) { idx, (rankingId, chartName) ->
-                val colors = chartGradients[idx % chartGradients.size]
-                val cardShape = RoundedCornerShape(10.dp)
+                val accent = chartGradients[idx % chartGradients.size].first()
+                val cardShape = RoundedCornerShape(12.dp)
                 Box(
                     modifier = Modifier
-                        .width(126.dp)
-                        .height(64.dp)
+                        .width(132.dp)
+                        .height(58.dp)
                         .clip(cardShape)
-                        .background(Brush.linearGradient(colors = colors))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), cardShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(Color(0xFF161822), Color(0xFF101219))
+                            )
+                        )
+                        .border(0.6.dp, Color.White.copy(alpha = 0.07f), cardShape)
                         .bouncyClickable(pressedScale = 0.94f) {
                             triggerHaptic()
                             onChartClick(rankingId, chartName)
                         }
-                        .padding(horizontal = 11.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
                         .testTag("india_chart_card_$rankingId")
                 ) {
                     Text(
-                        text = "#${idx + 1} CHART",
-                        color = Color.White.copy(alpha = 0.56f),
-                        fontSize = 9.sp,
+                        text = String.format(Locale.US, "%02d", idx + 1),
+                        color = accent.copy(alpha = 0.95f),
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = MazzardFontFamily,
-                        letterSpacing = 0.6.sp,
+                        fontFamily = PlusJakartaSansFontFamily,
                         modifier = Modifier.align(Alignment.TopStart)
                     )
                     Text(
                         text = chartName,
-                        color = PureWhite,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFECEEF4),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         fontFamily = PlusJakartaSansFontFamily,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

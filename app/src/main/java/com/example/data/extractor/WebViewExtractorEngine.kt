@@ -137,6 +137,13 @@ class WebViewExtractorEngine(private val context: Context) {
                 setSupportMultipleWindows(false)
             }
 
+            val trimmedPageUrl = pageUrl.trim()
+            val isSafeHttpPage = trimmedPageUrl.startsWith("https://", ignoreCase = true) ||
+                trimmedPageUrl.startsWith("http://", ignoreCase = true)
+            if (!isSafeHttpPage) {
+                return@withContext null
+            }
+
             val bridge = externalBridge ?: StreamBridge(resultDeferred)
             wv.addJavascriptInterface(bridge, externalBridgeName)
 
@@ -162,6 +169,8 @@ class WebViewExtractorEngine(private val context: Context) {
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val reqUrl = request?.url?.toString() ?: return true
+                    val scheme = request.url?.scheme?.lowercase().orEmpty()
+                    if (scheme != "http" && scheme != "https") return true
                     if (MaQiWebViewShield.handleAntiDevtoolRedirectIfNeeded(view, reqUrl)) {
                         return true
                     }

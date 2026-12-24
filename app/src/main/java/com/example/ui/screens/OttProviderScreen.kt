@@ -462,8 +462,9 @@ fun OttProviderScreen(
                         }
                     } else {
                     // Grid items
+                    val uniqueFilteredDisplayList = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(filteredDisplayList) { it.id }
                     items(
-                        items = filteredDisplayList,
+                        items = uniqueFilteredDisplayList,
                         key = { anime -> anime.id }
                     ) { anime ->
                         val watchlistEntry = remember(watchlist, anime.id) {

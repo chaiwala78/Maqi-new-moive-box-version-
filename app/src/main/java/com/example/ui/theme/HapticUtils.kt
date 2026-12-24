@@ -11,7 +11,9 @@ import android.view.View
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -234,6 +236,57 @@ fun Modifier.bouncyClickable(
             interactionSource = interactionSource,
             indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.12f)),
             enabled = enabled,
+            onClick = {
+                if (hapticTick) {
+                    AppHapticFeedback.performHaptic(context, view = view)
+                }
+                onClick()
+            }
+        )
+}
+
+/**
+ * Spring-physics clickable supporting both tap and long-press with tactile feedback.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.bouncyCombinedClickable(
+    pressedScale: Float = 0.965f,
+    enabled: Boolean = true,
+    hapticTick: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+): Modifier = composed {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) pressedScale else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "bouncy_combined_scale"
+    )
+
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .combinedClickable(
+            interactionSource = interactionSource,
+            indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.12f)),
+            enabled = enabled,
+            onLongClick = onLongClick?.let { handler ->
+                {
+                    if (hapticTick) {
+                        AppHapticFeedback.performHaptic(context, view = view)
+                    }
+                    handler()
+                }
+            },
             onClick = {
                 if (hapticTick) {
                     AppHapticFeedback.performHaptic(context, view = view)

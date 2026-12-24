@@ -422,7 +422,13 @@ fun CustomCategoryRow(
         ) {
             itemsIndexed(
                 items = displayedList,
-                key = { index, anime -> if (isTop10Ranking) "top10_rank_${index}_${anime.id}" else anime.id },
+                key = { index, anime ->
+                    if (isTop10Ranking) {
+                        "top10_rank_${index}_${anime.id}"
+                    } else {
+                        DuplicateSafeLazyKeys.safeKey("custom_row", anime.id, index)
+                    }
+                },
                 contentType = { _, _ -> if (isTop10Ranking) "netflix_ranking_card" else "custom_anime_card" }
             ) { index, anime ->
                 Box(modifier = Modifier) {
@@ -1112,12 +1118,12 @@ fun PremiumAnimeRow(
                             Icon(
                                 imageVector = Icons.Default.TrendingUp,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = LocalOnThemeColor.current,
                                 modifier = Modifier.size(10.dp)
                             )
                             Text(
                                 text = "TOP",
-                                color = Color.White,
+                                color = LocalOnThemeColor.current,
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1159,7 +1165,7 @@ fun PremiumAnimeRow(
         ) {
             itemsIndexed(
                 items = animeList,
-                key = { _, anime -> anime.id },
+                key = { index, anime -> DuplicateSafeLazyKeys.safeKey("premium_row", anime.id, index) },
                 contentType = { _, _ -> "premium_anime_card" }
             ) { index, anime ->
                 val watchlistItem = watchlist.firstOrNull { it.id == anime.id }
@@ -1262,7 +1268,7 @@ fun TopRatedSeriesRow(
         ) {
             itemsIndexed(
                 items = animeList.take(10),
-                key = { _, anime -> anime.id },
+                key = { index, anime -> DuplicateSafeLazyKeys.safeKey("top_rated", anime.id, index) },
                 contentType = { _, _ -> "top_rated_item" }
             ) { index, anime ->
                 val displayIndex = index + 1
@@ -1487,12 +1493,19 @@ fun ContinueWatchingCard(
     onPlayClick: (ContinueWatchingEntity) -> Unit,
     onDeleteClick: (ContinueWatchingEntity) -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: ((ContinueWatchingEntity) -> Unit)? = null,
     accentColor: Color = LocalThemeColor.current
 ) {
     val isMovie = remember(cw.animeId, cw.episodeTitle) {
-        cw.animeId >= 10_000_000 ||
+        val isMb = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(cw.animeId)
+        val mbResolved = if (isMb) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(cw.animeId) else null
+        when {
+            mbResolved != null -> !mbResolved.isSeries
             cw.episodeTitle.contains("Movie", ignoreCase = true) ||
-            cw.episodeTitle.contains("Film", ignoreCase = true)
+                cw.episodeTitle.contains("Film", ignoreCase = true) -> true
+            isMb -> false
+            else -> cw.animeId >= 10_000_000
+        }
     }
 
     val remainingSeconds = (cw.totalSeconds - cw.progressSeconds).coerceAtLeast(0)
@@ -1574,7 +1587,11 @@ fun ContinueWatchingCard(
             modifier = Modifier
                 .width(185.dp)
                 .height(112.dp)
-                .bouncyClickable(pressedScale = 0.97f) { onPlayClick(cw) }
+                .bouncyCombinedClickable(
+                    pressedScale = 0.97f,
+                    onLongClick = onLongClick?.let { handler -> { handler(cw) } },
+                    onClick = { onPlayClick(cw) }
+                )
                 .maqiCardDepth(shape = RoundedCornerShape(14.dp), edgeStrength = 0.30f, sheenStrength = 0.10f)
                 .testTag("continue_watching_item_${cw.animeId}"),
             shape = RoundedCornerShape(14.dp),
@@ -1736,39 +1753,30 @@ fun ContinueWatchingSection(
     continueWatchingList: List<ContinueWatchingEntity>,
     onPlayClick: (ContinueWatchingEntity) -> Unit,
     onDeleteClick: (ContinueWatchingEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onViewDetailsClick: ((ContinueWatchingEntity) -> Unit)? = null,
+    onMarkWatchedClick: ((ContinueWatchingEntity) -> Unit)? = null
 ) {
     val themeColor = LocalThemeColor.current
     val WhiteColor = Color(0xFFFFFFFF)
+    var actionSheetItem by remember { mutableStateOf<ContinueWatchingEntity?>(null) }
 
     // Ensure list has no duplicate items by animeId
     val uniqueList = remember(continueWatchingList) {
-        continueWatchingList.distinctBy { it.animeId }
+        continueWatchingList.distinctBySafeKey { it.animeId }
     }
 
     if (uniqueList.isEmpty()) return
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 3.5.dp, height = 18.dp)
-                    .background(themeColor, RoundedCornerShape(2.dp))
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "Continue Watching",
-                color = WhiteColor,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = MazzardFontFamily
-            )
-        }
+    Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = "Continue Watching",
+            color = WhiteColor,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = PlusJakartaSansFontFamily,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -1789,11 +1797,40 @@ fun ContinueWatchingSection(
                     cw = cw,
                     onPlayClick = onPlayClick,
                     onDeleteClick = onDeleteClick,
+                    onLongClick = { selected -> actionSheetItem = selected },
                     accentColor = themeColor,
                     modifier = Modifier.animateItem()
                 )
             }
         }
+    }
+
+    actionSheetItem?.let { item ->
+        ContinueWatchingActionSheet(
+            item = item,
+            accentColor = themeColor,
+            onDismiss = { actionSheetItem = null },
+            onResumeClick = { target -> onPlayClick(target) },
+            onViewDetailsClick = { target ->
+                if (onViewDetailsClick != null) {
+                    onViewDetailsClick(target)
+                } else {
+                    onPlayClick(target)
+                }
+            },
+            onMarkWatchedClick = { target ->
+                if (onMarkWatchedClick != null) {
+                    onMarkWatchedClick(target)
+                } else {
+                    onDeleteClick(target)
+                }
+                MaQiToaster.info("Marked '${target.title}' as watched")
+            },
+            onRemoveClick = { target ->
+                onDeleteClick(target)
+                MaQiToaster.info("Removed '${target.title}' from Continue Watching")
+            }
+        )
     }
 }
 
@@ -1894,14 +1931,14 @@ fun OttPlatformsSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 12.dp)
     ) {
         Text(
             text = "Streaming Platforms",
             color = WhiteColor,
-            fontSize = 16.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
-            fontFamily = MazzardFontFamily,
+            fontFamily = PlusJakartaSansFontFamily,
             modifier = Modifier.padding(horizontal = 16.dp)
         )
 
@@ -1927,7 +1964,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {
@@ -1948,7 +1985,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {
@@ -1969,7 +2006,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {
@@ -1990,7 +2027,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {
@@ -2011,7 +2048,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {
@@ -2032,7 +2069,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {
@@ -2053,7 +2090,7 @@ fun OttPlatformsSection(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF1F1F1F), CircleShape),
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     if (showLabels) {

@@ -58,18 +58,55 @@ class HlsDownloader(private val context: Context) {
         private const val PROGRESS_FILE_NAME = "progress.json"
         private const val META_FILE_NAME = "request_meta.json"
         private const val SUBTITLES_FILE_NAME = "subtitles.json"
+
+        // Shared singleton clients prevent per-download ConnectionPool leaks and socket exhaustion.
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dns(com.example.data.api.ResilientDns)
+                .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+
+        // Plain System-DNS + HTTP/1.1 fallback for Indian 4G+/IPv6-only NAT64 & CDN HTTP/2 stalls.
+        private val systemDnsFallbackClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dns(okhttp3.Dns.SYSTEM)
+                .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                .connectionPool(okhttp3.ConnectionPool(4, 3, TimeUnit.MINUTES))
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
     }
 
-    private val httpClient = OkHttpClient.Builder()
-        .dns(com.example.data.api.ResilientDns)
-        .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val httpClient: OkHttpClient
+        get() = sharedHttpClient
+
+    private fun executeWithDnsFallback(request: Request): okhttp3.Response {
+        return try {
+            sharedHttpClient.newCall(request).execute()
+        } catch (primaryErr: IOException) {
+            Log.w(TAG, "Primary HTTP call failed for ${request.url.host} (${primaryErr.javaClass.simpleName}: ${primaryErr.message}); retrying with System DNS + HTTP/1.1")
+            try {
+                systemDnsFallbackClient.newCall(request).execute()
+            } catch (fallbackErr: IOException) {
+                throw IOException(
+                    "Unreachable host ${request.url.host}: ${fallbackErr.message ?: primaryErr.message}",
+                    fallbackErr
+                )
+            }
+        }
+    }
 
     /**
      * Downloads a movie or episode according to user-selected quality and language.
@@ -85,6 +122,7 @@ class HlsDownloader(private val context: Context) {
         directStreamUrl: String = "",
         headersJson: String = "",
         subtitlesJson: String = "",
+        animeId: Int = 0,
         isPauseRequested: () -> Boolean = { false },
         onProgress: suspend (downloadedSegments: Int, totalSegments: Int, downloadedBytes: Long, totalBytes: Long, speedFormatted: String) -> Unit
     ): HlsDownloadResult = withContext(Dispatchers.IO) {
@@ -120,23 +158,38 @@ class HlsDownloader(private val context: Context) {
             } catch (_: Exception) {}
         }
 
-        // 2. Obtain ExtractResult (from direct URL, tmdb:// scheme, or RavokExtractor)
+        fun mergeDefaultHeaders(input: Map<String, String>): Map<String, String> = buildMap {
+            putAll(input)
+            if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            }
+            val ref = entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value?.takeIf { it.isNotBlank() }
+                ?: com.example.data.moviebox.MovieBoxClient.getActiveReferer()
+            if (keys.none { it.equals("Referer", ignoreCase = true) }) {
+                put("Referer", ref)
+            }
+            if (keys.none { it.equals("Origin", ignoreCase = true) } && ref.startsWith("http")) {
+                put("Origin", ref.trimEnd('/'))
+            }
+        }
+
+        // 2. Obtain ExtractResult (from direct URL, tmdb:// / moviebox:// scheme, or RavokExtractor)
         var extractResult: ExtractResult = when {
             resolvedDirectUrl.isNotBlank() -> {
                 ExtractResult(
                     url = resolvedDirectUrl,
-                    headers = resolvedHeaders.ifEmpty {
-                        mapOf(
-                            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                            "Referer" to com.example.data.moviebox.MovieBoxClient.getActiveReferer()
-                        )
-                    },
+                    headers = mergeDefaultHeaders(resolvedHeaders),
                     sourceName = "Direct",
                     subtitleTracks = resolvedSubtitles
                 )
             }
-            resolvedPageUrl.startsWith("tmdb://", ignoreCase = true) -> {
-                resolveFromTmdbUri(resolvedPageUrl, animeTitle, seasonNumber, episodeNumber, targetQuality, targetLanguage)
+            resolvedPageUrl.startsWith("tmdb://", ignoreCase = true) ||
+                resolvedPageUrl.startsWith("moviebox://", ignoreCase = true) -> {
+                val normalizedUri = if (resolvedPageUrl.startsWith("moviebox://", ignoreCase = true)) {
+                    val rest = resolvedPageUrl.removePrefix("moviebox://")
+                    "tmdb://tv/$rest"
+                } else resolvedPageUrl
+                resolveFromTmdbUri(normalizedUri, animeTitle, seasonNumber, episodeNumber, targetQuality, targetLanguage)
                     ?: throw StreamExtractionException("Unable to extract direct stream for $animeTitle.")
             }
             resolvedPageUrl.startsWith("http://", ignoreCase = true) || resolvedPageUrl.startsWith("https://", ignoreCase = true) -> {
@@ -144,12 +197,7 @@ class HlsDownloader(private val context: Context) {
                 if (lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains("hakunaymatata") || lower.contains("netfilm")) {
                     ExtractResult(
                         url = resolvedPageUrl,
-                        headers = resolvedHeaders.ifEmpty {
-                            mapOf(
-                                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                                "Referer" to com.example.data.moviebox.MovieBoxClient.getActiveReferer()
-                            )
-                        },
+                        headers = mergeDefaultHeaders(resolvedHeaders),
                         sourceName = "Direct",
                         subtitleTracks = resolvedSubtitles
                     )
@@ -159,6 +207,16 @@ class HlsDownloader(private val context: Context) {
                         ?: throw StreamExtractionException("Failed to extract stream playlist from page URL.")
                 }
             }
+            animeId > 0 -> {
+                resolveFromTmdbUri(
+                    "tmdb://tv/$animeId/$seasonNumber/$episodeNumber",
+                    animeTitle,
+                    seasonNumber,
+                    episodeNumber,
+                    targetQuality,
+                    targetLanguage
+                ) ?: throw StreamExtractionException("Unable to extract direct stream for $animeTitle.")
+            }
             else -> throw StreamExtractionException("No valid stream URL available for download.")
         }
 
@@ -167,7 +225,43 @@ class HlsDownloader(private val context: Context) {
             downloadOfflineSubtitles(downloadDir, extractResult.subtitleTracks, extractResult.headers)
         }
 
-        // 3. Determine whether stream is Direct MP4 or HLS (.m3u8)
+        // 3. If initial stream is adaptive MPEG-DASH (.mpd), try resolving a direct MP4 from v1.5.1 H5/Web first
+        val isInitialDash = extractResult.url.contains(".mpd", ignoreCase = true) ||
+            extractResult.streamLinks.firstOrNull { it.url == extractResult.url }?.type.equals("dash", ignoreCase = true)
+        if (isInitialDash) {
+            val fallbackUri = when {
+                resolvedPageUrl.startsWith("moviebox://", ignoreCase = true) ->
+                    "tmdb://tv/${resolvedPageUrl.removePrefix("moviebox://")}"
+                resolvedPageUrl.startsWith("tmdb://", ignoreCase = true) ->
+                    resolvedPageUrl
+                animeId > 0 ->
+                    "tmdb://tv/$animeId/$seasonNumber/$episodeNumber"
+                else -> ""
+            }
+            if (fallbackUri.isNotBlank()) {
+                val h5Fallback = resolveFromTmdbUri(
+                    fallbackUri,
+                    animeTitle,
+                    seasonNumber,
+                    episodeNumber,
+                    targetQuality,
+                    targetLanguage,
+                    excludeUrl = extractResult.url
+                )
+                if (h5Fallback != null && !h5Fallback.url.contains(".mpd", ignoreCase = true)) {
+                    extractResult = h5Fallback.copy(headers = mergeDefaultHeaders(h5Fallback.headers))
+                }
+            }
+        }
+        if (extractResult.url.contains(".mpd", ignoreCase = true) ||
+            extractResult.streamLinks.firstOrNull { it.url == extractResult.url }?.type.equals("dash", ignoreCase = true)
+        ) {
+            throw StreamExtractionException(
+                "This title only provides an adaptive DASH stream, which isn't supported for offline download yet. Try online playback instead."
+            )
+        }
+
+        // 4. Determine whether stream is Direct MP4 or HLS (.m3u8)
         val isHls = isStreamHls(extractResult.url, extractResult.headers)
         if (!isHls) {
             return@withContext try {
@@ -181,12 +275,21 @@ class HlsDownloader(private val context: Context) {
                     onProgress = onProgress
                 )
             } catch (e: Exception) {
-                if (e is DownloadPausedException || e is kotlinx.coroutines.CancellationException) throw e
-                // If pre-extracted direct URL expired or returned 0 bytes, re-extract fresh link from tmdb:// URI
-                if (resolvedDirectUrl.isNotBlank() && resolvedPageUrl.startsWith("tmdb://", ignoreCase = true)) {
-                    Log.w(TAG, "Direct stream URL failed (${e.message}), re-extracting fresh link from $resolvedPageUrl")
+                if (e is DownloadPausedException || e is kotlinx.coroutines.CancellationException || e is StorageFullException) throw e
+                // If pre-extracted direct URL failed (expired, unreachable CDN node, stale queue URL), re-extract fresh link!
+                val fallbackUri = when {
+                    resolvedPageUrl.startsWith("moviebox://", ignoreCase = true) ->
+                        "tmdb://tv/${resolvedPageUrl.removePrefix("moviebox://")}"
+                    resolvedPageUrl.startsWith("tmdb://", ignoreCase = true) ->
+                        resolvedPageUrl
+                    animeId > 0 ->
+                        "tmdb://tv/$animeId/$seasonNumber/$episodeNumber"
+                    else -> ""
+                }
+                if (resolvedDirectUrl.isNotBlank() && fallbackUri.isNotBlank()) {
+                    Log.w(TAG, "Direct stream URL failed (${e.message}), re-extracting fresh link from $fallbackUri")
                     val fresh = resolveFromTmdbUri(
-                        resolvedPageUrl,
+                        fallbackUri,
                         animeTitle,
                         seasonNumber,
                         episodeNumber,
@@ -194,10 +297,11 @@ class HlsDownloader(private val context: Context) {
                         targetLanguage,
                         excludeUrl = extractResult.url
                     ) ?: throw e
-                    extractResult = fresh
+                    extractResult = fresh.copy(headers = mergeDefaultHeaders(fresh.headers))
+                    saveRequestMeta(metaFile, fallbackUri, extractResult.url, extractResult.headers, extractResult.subtitleTracks)
                     downloadDirectMp4WithResume(
-                        streamUrl = fresh.url,
-                        headers = fresh.headers,
+                        streamUrl = extractResult.url,
+                        headers = extractResult.headers,
                         downloadDir = downloadDir,
                         qualityTag = normalizedQuality,
                         languageTag = targetLanguage,
@@ -475,7 +579,7 @@ class HlsDownloader(private val context: Context) {
             }
 
             try {
-                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                executeWithDnsFallback(reqBuilder.build()).use { response ->
                     if (!response.isSuccessful && response.code != 206) {
                         if (response.code == 416 && existingBytes >= 512L * 1024L) {
                             partFile.renameTo(targetFile)
@@ -635,22 +739,63 @@ class HlsDownloader(private val context: Context) {
         excludeUrl: String = ""
     ): ExtractResult? {
         val cleaned = tmdbUri.removePrefix("tmdb://")
-        val parts = cleaned.split("/")
+        val pathPart = cleaned.substringBefore("?")
+        val queryPart = if (cleaned.contains("?")) cleaned.substringAfter("?") else ""
+        val dubSubjectId = queryPart.split("&")
+            .firstOrNull { it.startsWith("dub=") }
+            ?.removePrefix("dub=")
+            ?.trim()
+            .orEmpty()
+        val parts = pathPart.split("/")
         val mediaType = parts.getOrNull(0) ?: "movie"
         val tmdbId = parts.getOrNull(1)?.toIntOrNull() ?: return null
         val isMovie = mediaType.equals("movie", ignoreCase = true)
         val isAnime = mediaType.equals("anime", ignoreCase = true)
 
-        val extracted = DirectStreamResolver.resolve(
-            context = context,
-            tmdbId = tmdbId,
-            title = title,
-            isMovie = isMovie,
-            seasonNumber = seasonNumber,
-            episodeNumber = episodeNumber,
-            isAnime = isAnime,
-            preferredAudio = if (targetLanguage.contains("en", ignoreCase = true) || targetLanguage.contains("orig", ignoreCase = true)) "en" else "hi"
-        ) ?: return null
+        val extracted: ExtractResult = if (
+            com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(tmdbId) || dubSubjectId.isNotBlank()
+        ) {
+            val baseSubject = if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(tmdbId)) {
+                com.example.data.moviebox.MovieBoxCatalogBridge.resolve(tmdbId)
+            } else null
+            val detailDub = if (dubSubjectId.isNotBlank() && com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(tmdbId)) {
+                com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(tmdbId)
+                    ?.dubs?.firstOrNull { it.subjectId == dubSubjectId }
+            } else null
+            val overrideSubj = when {
+                dubSubjectId.isNotBlank() && baseSubject != null -> baseSubject.copy(
+                    subjectId = dubSubjectId,
+                    detailPath = detailDub?.detailPath?.ifBlank { baseSubject.detailPath } ?: baseSubject.detailPath
+                )
+                dubSubjectId.isNotBlank() -> com.example.data.moviebox.MovieBoxSubject(
+                    subjectId = dubSubjectId,
+                    detailPath = detailDub?.detailPath.orEmpty(),
+                    title = title,
+                    subjectType = if (isMovie) 1 else 2
+                )
+                else -> null
+            }
+            com.example.data.moviebox.MovieBoxStreamBridge.resolveToExtractResult(
+                localId = tmdbId,
+                titleFallback = title,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                overrideSubject = overrideSubj,
+                audioLabelOverride = targetLanguage.takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) },
+                preferLegacyWebH5 = true
+            )
+        } else {
+            DirectStreamResolver.resolve(
+                context = context,
+                tmdbId = tmdbId,
+                title = title,
+                isMovie = isMovie,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                isAnime = isAnime,
+                preferredAudio = if (targetLanguage.contains("en", ignoreCase = true) || targetLanguage.contains("orig", ignoreCase = true)) "en" else "hi"
+            )
+        } ?: return null
 
         val rawPool = (extracted.downloadLinks + extracted.streamLinks).distinctBy { it.url }
         val candidatePool = if (excludeUrl.isNotBlank()) {
@@ -913,7 +1058,7 @@ class HlsDownloader(private val context: Context) {
                     requestBuilder.addHeader(key, value)
                 }
 
-                httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                executeWithDnsFallback(requestBuilder.build()).use { response ->
                     if (!response.isSuccessful) {
                         throw IOException("HTTP error ${response.code} downloading segment")
                     }
@@ -967,7 +1112,7 @@ class HlsDownloader(private val context: Context) {
         headers.forEach { (key, value) ->
             requestBuilder.addHeader(key, value)
         }
-        httpClient.newCall(requestBuilder.build()).execute().use { response ->
+        executeWithDnsFallback(requestBuilder.build()).use { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} fetching from $url")
             }

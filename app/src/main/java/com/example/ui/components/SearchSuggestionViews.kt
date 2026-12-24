@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -156,6 +157,7 @@ fun SearchZeroResultsView(
     onClearSearch: () -> Unit,
     onAnimeClick: (Int) -> Unit,
     onExploreGenres: () -> Unit,
+    onRequestTitle: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val triggerHaptic = rememberHapticFeedback()
@@ -468,6 +470,35 @@ fun SearchZeroResultsView(
                 Icon(Icons.Default.Category, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Browse Genres", color = PureWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (onRequestTitle != null && searchQuery.isNotBlank()) {
+            Button(
+                onClick = {
+                    triggerHaptic()
+                    onRequestTitle()
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BrandRed,
+                    contentColor = com.example.ui.theme.LocalOnThemeColor.current
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("search_request_title_button")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Request \"$searchQuery\"",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
