@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -241,12 +242,20 @@ fun ShortTvReelsScreen(
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
-    // Pause/resume cleanly with lifecycle
+    // Pause/resume cleanly with lifecycle (never re-key DisposableEffect on page/episode or it releases exoPlayer!)
+    val currentEpisodeKey by rememberUpdatedState(activeAnime.id to activeEp)
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> if (!isUserPaused) exoPlayer.play()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!isUserPaused &&
+                        episodeErrors[currentEpisodeKey] == null &&
+                        exoPlayer.playbackState != Player.STATE_ENDED
+                    ) {
+                        exoPlayer.play()
+                    }
+                }
                 else -> {}
             }
         }
@@ -953,7 +962,10 @@ fun ShortTvReelsScreen(
             ModalBottomSheet(
                 onDismissRequest = { showEpisodeSheet = false },
                 sheetState = sheetState,
-                containerColor = Color(0xFF14161D),
+                containerColor = com.example.ui.theme.MaQiDesign.Surface,
+                scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+                shape = com.example.ui.theme.MaQiDesign.SheetShape,
+                dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() },
                 contentColor = PureWhite
             ) {
                 Column(

@@ -1118,12 +1118,8 @@ export async function deleteBroadcastNotification(id: string): Promise<void> {
 }
 
 export async function fetchFcmTokensCount(): Promise<number> {
-  try {
-    const tokensCol = collection(db, "fcm_tokens");
-    const snapshot = await getDocs(query(tokensCol, limit(500)));
-    return snapshot.size;
-  } catch {
-    return 0;
-  }
+  // Broadcasts use free unlimited FCM topics (`all_users`, `releases`, `announcements`).
+  // The legacy `fcm_tokens` collection write/read path is retired for 30k+ DAU free-tier scaling.
+  return 0;
 }
 

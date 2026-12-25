@@ -47,6 +47,7 @@ import com.example.ui.theme.PureBlack
 import com.example.ui.components.GradientGlowLinearProgressBar
 import com.example.ui.components.MaQiAshDisintegrationBox
 import com.example.ui.components.MaQiProfileMeshBackground
+import com.example.ui.components.captureContainerOrigin
 import com.example.ui.components.maqiCardDepth
 import com.example.ui.theme.pressScaleEffect
 import com.example.ui.theme.bouncyClickable
@@ -348,7 +349,8 @@ fun WatchlistScreen(
                     )
                 }
             },
-            containerColor = DeepGrey,
+            containerColor = com.example.ui.theme.MaQiDesign.Surface,
+            shape = com.example.ui.theme.MaQiDesign.DialogShape,
             textContentColor = LightGreyText,
             text = {
                 Text(
@@ -420,7 +422,8 @@ fun WatchlistScreen(
                     )
                 }
             },
-            containerColor = DeepGrey,
+            containerColor = com.example.ui.theme.MaQiDesign.Surface,
+            shape = com.example.ui.theme.MaQiDesign.DialogShape,
             textContentColor = LightGreyText,
             text = {
                 Text(
@@ -599,6 +602,7 @@ fun WatchlistItemCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .captureContainerOrigin()
             .bouncyClickable(pressedScale = 0.96f) { onClick() },
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = DeepGrey.copy(alpha = 0.65f)),

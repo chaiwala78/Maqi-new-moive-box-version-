@@ -174,6 +174,7 @@ import com.example.ui.components.MandatoryUpdateScreen
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AnimeViewModel by viewModels()
+    private val latestIntentState = mutableStateOf<Intent?>(null)
 
     override fun attachBaseContext(newBase: android.content.Context) {
         val lang = AppLocaleManager.getSavedLanguageCode(newBase)
@@ -183,6 +184,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        latestIntentState.value = intent
         AppLocaleManager.init(this)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         com.example.data.CrashlyticsManager.init(applicationContext)
@@ -233,7 +235,9 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Handle push notification launch arguments, deep links & app links with strict input validation
-                LaunchedEffect(intent, intent?.data) {
+                val currentIntent by latestIntentState
+                LaunchedEffect(currentIntent, currentIntent?.data) {
+                    val activeIntent = currentIntent ?: return@LaunchedEffect
                     fun isValidParam(param: String?): Boolean {
                         if (param.isNullOrBlank()) return false
                         val trimmed = param.trim()
@@ -251,7 +255,7 @@ class MainActivity : ComponentActivity() {
 
                     val allowedStaticRoutes = setOf("home", "anime", "watchlist", "profile", "search", "login", "signup")
 
-                    val dataUri = intent?.data
+                    val dataUri = activeIntent.data
                     if (dataUri != null) {
                         val scheme = dataUri.scheme?.lowercase()
                         val host = dataUri.host?.lowercase()
@@ -286,13 +290,13 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // Handle Intent Extras (from FCM Push Notifications or internal intents)
-                    val extraCollectionId = intent?.getStringExtra("collectionId")
+                    val extraCollectionId = activeIntent.getStringExtra("collectionId")
                     if (isValidParam(extraCollectionId)) {
                         safeNavigate("curated_collection/${extraCollectionId!!.trim()}")
                         return@LaunchedEffect
                     }
 
-                    val animeIdStr = intent?.getStringExtra("animeId") ?: intent?.getStringExtra("id")
+                    val animeIdStr = activeIntent.getStringExtra("animeId") ?: activeIntent.getStringExtra("id")
                     if (isValidParam(animeIdStr)) {
                         val numId = animeIdStr!!.trim().toIntOrNull()
                         if (numId != null && numId > 0) {
@@ -301,7 +305,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val targetRoute = intent?.getStringExtra("route")?.trim()?.lowercase()
+                    val targetRoute = activeIntent.getStringExtra("route")?.trim()?.lowercase()
                     if (!targetRoute.isNullOrBlank() && targetRoute in allowedStaticRoutes) {
                         safeNavigate(targetRoute)
                     }
@@ -738,14 +742,14 @@ class MainActivity : ComponentActivity() {
                                                     scaleIn(initialScale = 0.97f, animationSpec = com.example.ui.components.MaQiMotion.springSpec())
                                             }
                                             isDetailsTarget -> {
-                                                // Mochy-Style Card-to-Screen Container Transform from tapped poster bounds
+                                                // Smooth Poster-to-Details Container Transform from tapped poster bounds
                                                 val origin = com.example.ui.components.MaQiContainerOriginTracker.currentTransformOrigin()
                                                 scaleIn(
-                                                    initialScale = 0.28f,
+                                                    initialScale = 0.42f,
                                                     transformOrigin = origin,
-                                                    animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(360)
+                                                    animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(320)
                                                 ) + fadeIn(
-                                                    animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(240)
+                                                    animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(200)
                                                 )
                                             }
                                             else -> {
@@ -768,9 +772,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                             isDetailsTarget -> {
                                                 scaleOut(
-                                                    targetScale = 0.94f,
-                                                    animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(320)
-                                                ) + fadeOut(animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(260))
+                                                    targetScale = 0.93f,
+                                                    animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(300)
+                                                ) + fadeOut(animationSpec = com.example.ui.components.MaQiMotion.tweenSpec(220))
                                             }
                                             else -> {
                                                 slideOutOfContainer(
@@ -792,9 +796,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                             isDetailsOrigin -> {
                                                 scaleIn(
-                                                    initialScale = 0.94f,
-                                                    animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(300)
-                                                ) + fadeIn(animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(280))
+                                                    initialScale = 0.93f,
+                                                    animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(280)
+                                                ) + fadeIn(animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(220))
                                             }
                                             else -> {
                                                 slideIntoContainer(
@@ -808,14 +812,14 @@ class MainActivity : ComponentActivity() {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val isDetailsOrigin = initialRoute.startsWith("details/") || initialRoute.startsWith("anime_details/")
                                         if (isDetailsOrigin) {
-                                            // Shrinks gently back into the exact tapped poster card (Mochy ContainerTransform curve)
+                                            // Shrinks smoothly back into the exact tapped poster card
                                             val origin = com.example.ui.components.MaQiContainerOriginTracker.currentTransformOrigin()
                                             scaleOut(
-                                                targetScale = 0.26f,
+                                                targetScale = 0.42f,
                                                 transformOrigin = origin,
-                                                animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(300)
+                                                animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(260)
                                             ) + fadeOut(
-                                                animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(240)
+                                                animationSpec = com.example.ui.components.MaQiMotion.closeTweenSpec(200)
                                             )
                                         } else {
                                             slideOutOfContainer(
@@ -1485,7 +1489,7 @@ class MainActivity : ComponentActivity() {
                                     errorMessage = workerDetailsError,
                                     movieBoxDubs = workerMovieBoxDubs,
                                     onSelectDub = { dub ->
-                                        val dubLocalId = viewModel.switchMovieBoxDub(dub)
+                                        val dubLocalId = viewModel.switchMovieBoxDub(dub, isWorkerScreen = true)
                                         if (dubLocalId != animeId) {
                                             navController.navigate("anime_details/$dubLocalId?source=$source") {
                                                 popUpTo("anime_details/$animeId?source=$source") { inclusive = true }
@@ -2096,12 +2100,45 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+
+                    // First-launch MaQi Telegram Community Prompt
+                    var showCommunityPrompt by remember {
+                        mutableStateOf(com.example.ui.components.CommunityJoinPromptPrefs.shouldShow(context))
+                    }
+                    val announcementShowing = remoteConfigData.announcementEnabled &&
+                        !remoteConfigData.isAnnouncementDismissed &&
+                        (remoteConfigData.announcementTitle.isNotBlank() || remoteConfigData.announcementMessage.isNotBlank())
+                    if (showCommunityPrompt &&
+                        !announcementShowing &&
+                        !showUpdateDialog &&
+                        !isInPipMode &&
+                        activePlayerState == null &&
+                        activeShortReelsState == null &&
+                        !remoteConfigData.isUpdateRequired &&
+                        !remoteConfigData.maintenanceMode
+                    ) {
+                        com.example.ui.components.CommunityJoinDialog(
+                            onJoinClick = {
+                                com.example.ui.components.CommunityJoinPromptPrefs.markJoined(context)
+                                showCommunityPrompt = false
+                            },
+                            onAlreadyMemberClick = {
+                                com.example.ui.components.CommunityJoinPromptPrefs.markJoined(context)
+                                showCommunityPrompt = false
+                            },
+                            onMaybeLaterClick = {
+                                com.example.ui.components.CommunityJoinPromptPrefs.markMaybeLater(context)
+                                showCommunityPrompt = false
+                            }
+                        )
+                    }
+
                     // Smart Guest-to-User Soft Prompt (Zero-Annoyance Cloud Sync & Auto-Merge Bottom Sheet)
                     val showGuestPrompt by com.example.data.analytics.DeviceTelemetryManager.shouldShowGuestLoginPrompt.collectAsStateWithLifecycle()
                     val guestPromptSubtitle by com.example.data.analytics.DeviceTelemetryManager.guestPromptSubtitle.collectAsStateWithLifecycle()
                     val guestTotalPlays by com.example.data.analytics.DeviceTelemetryManager.guestTotalPlays.collectAsStateWithLifecycle()
 
-                    if (showGuestPrompt && !isLoggedIn && !isInPipMode && activePlayerState == null && activeShortReelsState == null && !remoteConfigData.isUpdateRequired && !remoteConfigData.maintenanceMode) {
+                    if (showGuestPrompt && !showCommunityPrompt && !isLoggedIn && !isInPipMode && activePlayerState == null && activeShortReelsState == null && !remoteConfigData.isUpdateRequired && !remoteConfigData.maintenanceMode) {
                         GuestSyncBottomSheet(
                             subtitle = guestPromptSubtitle,
                             totalPlays = guestTotalPlays,
@@ -2177,6 +2214,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        latestIntentState.value = intent
     }
 
     override fun onUserLeaveHint() {

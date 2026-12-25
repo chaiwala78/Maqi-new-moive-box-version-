@@ -48,9 +48,9 @@ import com.example.R
 import com.example.data.ProfileSyncManager
 import com.example.ui.theme.*
 
-private val ScreenBackground = Color(0xFF09090B)
-private val FieldBackground = Color(0xFF0F0F14)
-private val FieldBorder = Color(0xFF1E1E26)
+private val ScreenBackground = com.example.ui.theme.MaQiDesign.Background
+private val FieldBackground = com.example.ui.theme.MaQiDesign.Card
+private val FieldBorder = com.example.ui.theme.MaQiDesign.BorderStrong
 private val TextMuted = Color(0xFFA0A0AB)
 private val TextPlaceholder = Color(0xFF6E6E7A)
 private val AccentRed = Color(0xFFFF2E3D)
@@ -573,16 +573,37 @@ fun LoginScreen(
                                 ) {
                                     Text(
                                         text = "Forgot Password?",
-                                        color = currentThemeColor,
+                                        color = if (isLoading) currentThemeColor.copy(alpha = 0.5f) else currentThemeColor,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier
-                                            .clickable {
+                                            .clickable(enabled = !isLoading) {
                                                 val targetEmail = emailOrPhoneInput.trim()
                                                 if (targetEmail.isBlank()) {
                                                     Toast.makeText(context, "Please enter your email above to reset password", Toast.LENGTH_SHORT).show()
+                                                } else if (!android.util.Patterns.EMAIL_ADDRESS.matcher(targetEmail).matches()) {
+                                                    errorMessage = "Please enter a valid email address to reset your password."
+                                                    Toast.makeText(context, "Please enter a valid email address", Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    Toast.makeText(context, "Password reset instructions sent to $targetEmail", Toast.LENGTH_SHORT).show()
+                                                    isLoading = true
+                                                    errorMessage = null
+                                                    focusManager.clearFocus()
+                                                    ProfileSyncManager.sendPasswordReset(
+                                                        email = targetEmail,
+                                                        onSuccess = {
+                                                            isLoading = false
+                                                            Toast.makeText(
+                                                                context,
+                                                                "Password reset email sent to $targetEmail. Check your inbox.",
+                                                                Toast.LENGTH_LONG
+                                                            ).show()
+                                                        },
+                                                        onFailure = { err ->
+                                                            isLoading = false
+                                                            errorMessage = err
+                                                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                                        }
+                                                    )
                                                 }
                                             }
                                             .padding(vertical = 2.dp)

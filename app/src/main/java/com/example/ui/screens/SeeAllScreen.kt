@@ -101,13 +101,13 @@ fun SeeAllScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(PureBlack)
+            .background(com.example.ui.theme.MaQiDesign.Background)
     ) {
         // App Bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PureBlack)
+                .background(com.example.ui.theme.MaQiDesign.Background)
                 .statusBarsPadding()
                 .height(52.dp)
         ) {

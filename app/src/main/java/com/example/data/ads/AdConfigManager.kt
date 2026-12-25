@@ -5,9 +5,13 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.net.URI
 
 enum class AdBannerPlacement {
@@ -93,6 +97,8 @@ object AdConfigManager {
     private val _configState = MutableStateFlow(AdConfig())
     val configState: StateFlow<AdConfig> = _configState.asStateFlow()
 
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Volatile
     private var initialized = false
 
@@ -118,25 +124,36 @@ object AdConfigManager {
             return
         }
 
-        runCatching {
-            FirebaseFirestore.getInstance()
-                .collection(FIRESTORE_COLLECTION)
-                .document(FIRESTORE_DOC)
-                .get()
-                .addOnSuccessListener { doc ->
-                    if (doc != null && doc.exists()) {
-                        val updated = parseFromMap(doc.data.orEmpty(), _configState.value)
-                        _configState.value = updated
-                        persistConfig(p, updated, System.currentTimeMillis())
-                    } else {
-                        p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
+        syncScope.launch {
+            val staticRoot = com.example.data.config.StaticConfigClient.fetchIfStale(appContext, forceSync)
+            val staticAds = com.example.data.config.StaticConfigClient.getAdsMap(staticRoot)
+            if (staticAds != null) {
+                val updated = parseFromMap(staticAds, _configState.value)
+                _configState.value = updated
+                persistConfig(p, updated, System.currentTimeMillis())
+                return@launch
+            }
+
+            runCatching {
+                FirebaseFirestore.getInstance()
+                    .collection(FIRESTORE_COLLECTION)
+                    .document(FIRESTORE_DOC)
+                    .get()
+                    .addOnSuccessListener { doc ->
+                        if (doc != null && doc.exists()) {
+                            val updated = parseFromMap(doc.data.orEmpty(), _configState.value)
+                            _configState.value = updated
+                            persistConfig(p, updated, System.currentTimeMillis())
+                        } else {
+                            p.edit().putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis()).apply()
+                        }
                     }
-                }
-                .addOnFailureListener { err ->
-                    Log.w(TAG, "Ads remote config sync skipped: ${err.message}")
-                }
-        }.onFailure { err ->
-            Log.w(TAG, "Firestore unavailable for ads config: ${err.message}")
+                    .addOnFailureListener { err ->
+                        Log.w(TAG, "Ads remote config sync skipped: ${err.message}")
+                    }
+            }.onFailure { err ->
+                Log.w(TAG, "Firestore unavailable for ads config: ${err.message}")
+            }
         }
     }
 

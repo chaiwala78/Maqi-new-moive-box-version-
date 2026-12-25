@@ -8,9 +8,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.example.ui.components.MaQiFastScrollbar
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -116,6 +118,7 @@ fun AnimeDetailsScreen(
     val existingDownloads by remember(anime?.id) {
         animeDao.getDownloadsForAnime(anime?.id ?: 0)
     }.collectAsState(initial = emptyList())
+    val activeDownloadsMap by com.example.data.downloader.DownloadManager.activeDownloads.collectAsState()
     val triggerHaptic = rememberHapticFeedback()
     val sharedPrefs = remember(context) { context.getSharedPreferences("aniflux_profile_prefs", android.content.Context.MODE_PRIVATE) }
     val isMovieBox = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime?.id ?: 0)
@@ -513,15 +516,31 @@ fun AnimeDetailsScreen(
                     val isPrimaryDownloaded = existingDownloads.any {
                         it.state == "COMPLETED" && (anime.isMovie || it.episodeNumber == resumeEp)
                     }
+                    val activePrimaryDownload = activeDownloadsMap.values.firstOrNull {
+                        it.animeId == anime.id && (anime.isMovie || it.episodeNumber == resumeEp)
+                    }
+                    val isPrimaryActive = activePrimaryDownload?.state == com.example.data.downloader.DownloadState.DOWNLOADING ||
+                        activePrimaryDownload?.state == com.example.data.downloader.DownloadState.QUEUED ||
+                        activePrimaryDownload?.state == com.example.data.downloader.DownloadState.EXTRACTING
                     Box(
                         modifier = Modifier
                             .size(48.dp)
                             .pressScaleEffect(0.92f)
                             .clip(CircleShape)
-                            .background(if (isPrimaryDownloaded) Color(0xFF00E676).copy(alpha = 0.16f) else Color(0xFF1C1C24))
+                            .background(
+                                when {
+                                    isPrimaryDownloaded -> Color(0xFF00E676).copy(alpha = 0.16f)
+                                    isPrimaryActive -> themeColor.copy(alpha = 0.14f)
+                                    else -> Color(0xFF1C1C24)
+                                }
+                            )
                             .border(
                                 1.dp,
-                                if (isPrimaryDownloaded) Color(0xFF00E676).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                                when {
+                                    isPrimaryDownloaded -> Color(0xFF00E676).copy(alpha = 0.55f)
+                                    isPrimaryActive -> themeColor.copy(alpha = 0.55f)
+                                    else -> Color.White.copy(alpha = 0.14f)
+                                },
                                 CircleShape
                             )
                             .hapticClickable {
@@ -534,11 +553,13 @@ fun AnimeDetailsScreen(
                             .testTag("download_media_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isPrimaryDownloaded) Icons.Default.DownloadDone else Icons.Default.Download,
-                            contentDescription = "Download Offline",
-                            tint = if (isPrimaryDownloaded) Color(0xFF00E676) else PureWhite,
-                            modifier = Modifier.size(21.dp)
+                        com.example.ui.components.LibraryDownloadIcon(
+                            isDownloaded = isPrimaryDownloaded,
+                            downloadState = activePrimaryDownload?.state,
+                            progressPercent = activePrimaryDownload?.progressPercent ?: 0,
+                            size = 22.dp,
+                            idleTint = PureWhite,
+                            accentColor = themeColor
                         )
                     }
                 }
@@ -755,36 +776,19 @@ fun AnimeDetailsScreen(
                         ?.takeIf { it.isNotBlank() }
                         ?: "Watch ${anime.displayTitle} in full HD with multi-audio and subtitles."
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .animateContentSize()
-                ) {
-                    Text(
-                        text = cleanDescription,
-                        color = Color(0xFFD0D0D6),
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                        fontFamily = MazzardFontFamily,
-                        maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (cleanDescription.length > 120) {
-                        Spacer(modifier = Modifier.height(5.dp))
-                        Text(
-                            text = if (isSynopsisExpanded) "Show Less ▴" else "Show More ▾",
-                            color = themeColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = MazzardFontFamily,
-                            modifier = Modifier.hapticClickable {
-                                triggerHaptic()
-                                isSynopsisExpanded = !isSynopsisExpanded
-                            }
-                        )
-                    }
-                }
+                com.example.ui.components.ExpandableText(
+                    text = cleanDescription,
+                    collapsedMaxLines = 3,
+                    textColor = Color(0xFFD0D0D6),
+                    toggleColor = themeColor,
+                    fadeColor = Color(0xFF000000),
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    fontFamily = MazzardFontFamily,
+                    expandLabel = "Show More ▾",
+                    collapseLabel = "Show Less ▴",
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
 
                 // =========================================================================
                 // 6. EPISODES SECTION (Placed immediately below Synopsis for Series/Shows!)
@@ -1171,11 +1175,18 @@ fun AnimeDetailsScreen(
                                                     },
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = if (isEpDownloaded) Icons.Default.Check else Icons.Default.Download,
-                                                    contentDescription = "Download Episode",
-                                                    tint = if (isEpDownloaded) Color(0xFF00E676) else PureWhite,
-                                                    modifier = Modifier.size(14.dp)
+                                                val activeEpDownload = activeDownloadsMap.values.firstOrNull {
+                                                    it.animeId == anime.id &&
+                                                        it.seasonNumber == selectedSeasonNumber &&
+                                                        it.episodeNumber == ep.episode_number
+                                                }
+                                                com.example.ui.components.LibraryDownloadIcon(
+                                                    isDownloaded = isEpDownloaded,
+                                                    downloadState = activeEpDownload?.state,
+                                                    progressPercent = activeEpDownload?.progressPercent ?: 0,
+                                                    size = 15.dp,
+                                                    idleTint = PureWhite,
+                                                    accentColor = themeColor
                                                 )
                                             }
 
@@ -1237,6 +1248,180 @@ fun AnimeDetailsScreen(
                             } else {
                                 episodesToDisplay.take(12)
                             }
+                            val uniqueVisibleEpisodes = remember(visibleListEpisodes, selectedSeasonNumber, isEpisodeOrderDescending) {
+                                com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(visibleListEpisodes) {
+                                    it.id ?: it.episode_number
+                                }
+                            }
+                            val useFastScrollList = showAllVerticalEpisodes && uniqueVisibleEpisodes.size >= 24
+
+                            val renderVerticalEpisodeRow: @Composable (com.example.data.api.TmdbEpisode) -> Unit = { ep ->
+                                val epImageModel = remember(ep.still_path, anime.bannerImage, anime.coverImage) {
+                                    val path = ep.still_path
+                                    when {
+                                        !path.isNullOrBlank() && (path.startsWith("http://") || path.startsWith("https://")) -> path
+                                        !path.isNullOrBlank() -> "https://image.tmdb.org/t/p/w500$path"
+                                        else -> anime.bannerImage ?: anime.coverImage?.displayImage
+                                    }
+                                }
+                                val isCurrentResumeEp = continueWatching?.episodeNumber == ep.episode_number
+                                val isEpDownloaded = existingDownloads.any {
+                                    it.state == "COMPLETED" &&
+                                        it.seasonNumber == selectedSeasonNumber &&
+                                        it.episodeNumber == ep.episode_number &&
+                                        it.localM3u8Path.isNotBlank() &&
+                                        java.io.File(it.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
+                                }
+                                val activeEpDownload = activeDownloadsMap.values.firstOrNull {
+                                    it.animeId == anime.id &&
+                                        it.seasonNumber == selectedSeasonNumber &&
+                                        it.episodeNumber == ep.episode_number
+                                }
+                                val cleanEpName = ep.name?.takeIf {
+                                    it.isNotBlank() && !it.equals("Episode ${ep.episode_number}", ignoreCase = true)
+                                }?.let { "${ep.episode_number}. $it" } ?: "Episode ${ep.episode_number}"
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isCurrentResumeEp) themeColor.copy(alpha = 0.10f) else Color(0xFF14141C))
+                                        .border(
+                                            1.dp,
+                                            if (isCurrentResumeEp) themeColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.07f),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .hapticClickable {
+                                            triggerHaptic()
+                                            onPlayCustomStream(
+                                                anime,
+                                                ep.episode_number,
+                                                selectedSeasonNumber,
+                                                if (isEpDownloaded) "DIRECT" else selectedPlayerType
+                                            )
+                                        }
+                                        .padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // Left 16:9 Thumbnail
+                                    Box(
+                                        modifier = Modifier
+                                            .width(122.dp)
+                                            .height(70.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(Color(0xFF1E1E28))
+                                    ) {
+                                        if (epImageModel != null) {
+                                            AsyncImage(
+                                                model = epImageModel,
+                                                contentDescription = cleanEpName,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.28f))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(5.dp)
+                                                .align(Alignment.TopStart)
+                                                .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                        ) {
+                                            Text(
+                                                text = "EP ${ep.episode_number}",
+                                                color = if (isCurrentResumeEp) themeColor else PureWhite,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .align(Alignment.Center)
+                                                .background(Color.Black.copy(alpha = 0.60f), CircleShape)
+                                                .border(1.dp, themeColor.copy(alpha = 0.75f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Play",
+                                                tint = themeColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(12.dp))
+
+                                    // Middle Title + Overview
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = cleanEpName,
+                                            color = if (isCurrentResumeEp) themeColor else PureWhite,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = MazzardFontFamily,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val overviewLine = ep.overview?.takeIf { it.isNotBlank() }
+                                            ?: "Season $selectedSeasonNumber • Episode ${ep.episode_number}"
+                                        Text(
+                                            text = overviewLine,
+                                            color = Color(0xFF9898A2),
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp,
+                                            fontFamily = MazzardFontFamily,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    // Right Download Button with animated LibraryDownloadIcon
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isEpDownloaded) Color(0xFF00E676).copy(alpha = 0.16f)
+                                                else Color.White.copy(alpha = 0.06f)
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (isEpDownloaded) Color(0xFF00E676).copy(alpha = 0.55f)
+                                                else Color.White.copy(alpha = 0.12f),
+                                                CircleShape
+                                            )
+                                            .hapticClickable {
+                                                triggerHaptic()
+                                                downloadTargetSeason = selectedSeasonNumber
+                                                downloadTargetEpisode = ep.episode_number
+                                                downloadTargetTitle = ep.name?.takeIf { it.isNotBlank() } ?: "Episode ${ep.episode_number}"
+                                                showDownloadSheet = true
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        com.example.ui.components.LibraryDownloadIcon(
+                                            isDownloaded = isEpDownloaded,
+                                            downloadState = activeEpDownload?.state,
+                                            progressPercent = activeEpDownload?.progressPercent ?: 0,
+                                            size = 18.dp,
+                                            idleTint = PureWhite,
+                                            accentColor = themeColor
+                                        )
+                                    }
+                                }
+                            }
 
                             Column(
                                 modifier = Modifier
@@ -1244,164 +1429,42 @@ fun AnimeDetailsScreen(
                                     .padding(horizontal = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                visibleListEpisodes.forEach { ep ->
-                                    val epImageModel = remember(ep.still_path, anime.bannerImage, anime.coverImage) {
-                                        val path = ep.still_path
-                                        when {
-                                            !path.isNullOrBlank() && (path.startsWith("http://") || path.startsWith("https://")) -> path
-                                            !path.isNullOrBlank() -> "https://image.tmdb.org/t/p/w500$path"
-                                            else -> anime.bannerImage ?: anime.coverImage?.displayImage
-                                        }
+                                if (useFastScrollList) {
+                                    val verticalEpisodesState = rememberLazyListState()
+                                    LaunchedEffect(selectedSeasonNumber, isEpisodeOrderDescending) {
+                                        verticalEpisodesState.scrollToItem(0)
                                     }
-                                    val isCurrentResumeEp = continueWatching?.episodeNumber == ep.episode_number
-                                    val isEpDownloaded = existingDownloads.any {
-                                        it.state == "COMPLETED" &&
-                                            it.seasonNumber == selectedSeasonNumber &&
-                                            it.episodeNumber == ep.episode_number &&
-                                            it.localM3u8Path.isNotBlank() &&
-                                            java.io.File(it.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
-                                    }
-                                    val cleanEpName = ep.name?.takeIf {
-                                        it.isNotBlank() && !it.equals("Episode ${ep.episode_number}", ignoreCase = true)
-                                    }?.let { "${ep.episode_number}. $it" } ?: "Episode ${ep.episode_number}"
-
-                                    Row(
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isCurrentResumeEp) themeColor.copy(alpha = 0.10f) else Color(0xFF14141C))
-                                            .border(
-                                                1.dp,
-                                                if (isCurrentResumeEp) themeColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.07f),
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .hapticClickable {
-                                                triggerHaptic()
-                                                onPlayCustomStream(
-                                                    anime,
-                                                    ep.episode_number,
-                                                    selectedSeasonNumber,
-                                                    if (isEpDownloaded) "DIRECT" else selectedPlayerType
-                                                )
-                                            }
-                                            .padding(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .height(500.dp)
                                     ) {
-                                        // Left 16:9 Thumbnail
-                                        Box(
-                                            modifier = Modifier
-                                                .width(122.dp)
-                                                .height(70.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(Color(0xFF1E1E28))
+                                        LazyColumn(
+                                            state = verticalEpisodesState,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.fillMaxSize()
                                         ) {
-                                            if (epImageModel != null) {
-                                                AsyncImage(
-                                                    model = epImageModel,
-                                                    contentDescription = cleanEpName,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentScale = ContentScale.Crop
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(Color.Black.copy(alpha = 0.28f))
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(5.dp)
-                                                    .align(Alignment.TopStart)
-                                                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                                            ) {
-                                                Text(
-                                                    text = "EP ${ep.episode_number}",
-                                                    color = if (isCurrentResumeEp) themeColor else PureWhite,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontFamily = MazzardFontFamily
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(28.dp)
-                                                    .align(Alignment.Center)
-                                                    .background(Color.Black.copy(alpha = 0.60f), CircleShape)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.75f), CircleShape),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = "Play",
-                                                    tint = themeColor,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
+                                            items(
+                                                items = uniqueVisibleEpisodes,
+                                                key = { "v_${selectedSeasonNumber}_${isEpisodeOrderDescending}_${it.id ?: it.episode_number}" }
+                                            ) { ep ->
+                                                renderVerticalEpisodeRow(ep)
                                             }
                                         }
 
-                                        Spacer(modifier = Modifier.width(12.dp))
-
-                                        // Middle Title + Overview
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Text(
-                                                text = cleanEpName,
-                                                color = if (isCurrentResumeEp) themeColor else PureWhite,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = MazzardFontFamily,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val overviewLine = ep.overview?.takeIf { it.isNotBlank() }
-                                                ?: "Season $selectedSeasonNumber • Episode ${ep.episode_number}"
-                                            Text(
-                                                text = overviewLine,
-                                                color = Color(0xFF9898A2),
-                                                fontSize = 11.5.sp,
-                                                lineHeight = 15.sp,
-                                                fontFamily = MazzardFontFamily,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        // Right Download Button
-                                        Box(
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isEpDownloaded) Color(0xFF00E676).copy(alpha = 0.16f)
-                                                    else Color.White.copy(alpha = 0.06f)
-                                                )
-                                                .border(
-                                                    1.dp,
-                                                    if (isEpDownloaded) Color(0xFF00E676).copy(alpha = 0.55f)
-                                                    else Color.White.copy(alpha = 0.12f),
-                                                    CircleShape
-                                                )
-                                                .hapticClickable {
-                                                    triggerHaptic()
-                                                    downloadTargetSeason = selectedSeasonNumber
-                                                    downloadTargetEpisode = ep.episode_number
-                                                    downloadTargetTitle = ep.name?.takeIf { it.isNotBlank() } ?: "Episode ${ep.episode_number}"
-                                                    showDownloadSheet = true
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isEpDownloaded) Icons.Default.DownloadDone else Icons.Default.Download,
-                                                contentDescription = "Download Episode",
-                                                tint = if (isEpDownloaded) Color(0xFF00E676) else PureWhite,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
+                                        MaQiFastScrollbar(
+                                            listState = verticalEpisodesState,
+                                            itemCount = uniqueVisibleEpisodes.size,
+                                            minItemsToShow = 24,
+                                            thumbColor = themeColor,
+                                            labelForIndex = { idx ->
+                                                "Ep ${uniqueVisibleEpisodes.getOrNull(idx)?.episode_number ?: (idx + 1)}"
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    uniqueVisibleEpisodes.forEach { ep ->
+                                        renderVerticalEpisodeRow(ep)
                                     }
                                 }
 
@@ -1783,6 +1846,8 @@ fun AnimeDetailsScreen(
     if (showRemoveConfirmDialog && anime != null) {
         AlertDialog(
             onDismissRequest = { showRemoveConfirmDialog = false },
+            containerColor = com.example.ui.theme.MaQiDesign.Surface,
+            shape = com.example.ui.theme.MaQiDesign.DialogShape,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1809,7 +1874,6 @@ fun AnimeDetailsScreen(
                     )
                 }
             },
-            containerColor = DeepGrey,
             textContentColor = LightGreyText,
             text = {
                 Text(

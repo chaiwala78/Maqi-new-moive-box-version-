@@ -189,7 +189,7 @@ fun DeveloperCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF141416)),
+        colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.MaQiDesign.Card),
         border = BorderStroke(1.dp, Color(0xFF222326))
     ) {
         Column(

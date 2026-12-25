@@ -446,8 +446,11 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     private val _workerSimilarAnime = MutableStateFlow<List<Anime>>(emptyList())
     val workerSimilarAnime: StateFlow<List<Anime>> = _workerSimilarAnime.asStateFlow()
 
+    private var workerDetailsLoadJob: kotlinx.coroutines.Job? = null
+
     fun loadWorkerAnimeDetails(id: Int) {
-        viewModelScope.launch {
+        workerDetailsLoadJob?.cancel()
+        workerDetailsLoadJob = viewModelScope.launch {
             _isLoadingWorkerDetails.value = true
             _workerDetailsError.value = null
             _selectedWorkerAnime.value = null
@@ -2768,8 +2771,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var networkConnectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     private fun monitorNetworkStatus() {
         val connectivityManager = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        networkConnectivityManager = connectivityManager
 
         // Initial check
         val activeNetwork = connectivityManager.activeNetwork
@@ -2782,7 +2789,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
-            connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+            val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val wasOffline = _isOffline.value
                     _isOffline.value = false
@@ -2808,7 +2815,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
                     _isOffline.value = !hasInternet
                 }
-            })
+            }
+            networkCallback?.let { prev ->
+                runCatching { connectivityManager.unregisterNetworkCallback(prev) }
+            }
+            networkCallback = callback
+            connectivityManager.registerNetworkCallback(request, callback)
         } catch (e: Exception) {
             android.util.Log.e("AnimeViewModel", "Error registering network observer", e)
         }
@@ -3716,17 +3728,21 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         searchAnime(_searchQuery.value, genre)
     }
 
-    fun switchMovieBoxDub(dub: com.example.data.moviebox.MovieBoxDubVariant): Int {
-        val currentDetail = _selectedAnimeDetails.value?.id?.let {
+    fun switchMovieBoxDub(
+        dub: com.example.data.moviebox.MovieBoxDubVariant,
+        isWorkerScreen: Boolean = false
+    ): Int {
+        val activeAnime = if (isWorkerScreen) _selectedWorkerAnime.value else _selectedAnimeDetails.value
+        val currentDetail = activeAnime?.id?.let {
             com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(it)
         }
         val baseSubject = currentDetail?.subject ?: com.example.data.moviebox.MovieBoxSubject(
             subjectId = dub.subjectId,
             detailPath = dub.detailPath,
-            title = _selectedAnimeDetails.value?.displayTitle.orEmpty(),
-            posterUrl = _selectedAnimeDetails.value?.coverImage?.displayImage.orEmpty(),
-            backdropUrl = _selectedAnimeDetails.value?.bannerImage.orEmpty(),
-            subjectType = if (_selectedAnimeDetails.value?.isMovie == false) 2 else 1
+            title = activeAnime?.displayTitle.orEmpty(),
+            posterUrl = activeAnime?.coverImage?.displayImage.orEmpty(),
+            backdropUrl = activeAnime?.bannerImage.orEmpty(),
+            subjectType = if (activeAnime?.isMovie == false) 2 else 1
         )
         val switchedSubject = baseSubject.copy(
             subjectId = dub.subjectId,
@@ -3734,12 +3750,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         )
         val newLocalId = com.example.data.moviebox.MovieBoxCatalogBridge.register(switchedSubject)
         com.example.data.moviebox.MovieBoxCatalogBridge.persistSubject(newLocalId, switchedSubject)
-        loadAnimeDetails(newLocalId, source = "home")
         return newLocalId
     }
 
+    private var detailsLoadJob: kotlinx.coroutines.Job? = null
+
     fun loadAnimeDetails(id: Int, source: String = "auto") {
-        viewModelScope.launch {
+        detailsLoadJob?.cancel()
+        detailsLoadJob = viewModelScope.launch {
             _isLoadingDetails.value = true
             _selectedAnimeDetails.value = null
             _localWatchlistItem.value = null
@@ -4071,8 +4089,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 animeCatalogRepository.getAnimeDetails(animeId)
             }
 
+            val mbDetail = if (isMovieBox) com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(animeId) else null
             val isAnim = if (isMovieBox) {
-                false
+                val g = mbDetail?.subject?.genres?.ifEmpty { mbSubject?.genres.orEmpty() }
+                    ?: mbSubject?.genres.orEmpty()
+                val sType = mbDetail?.subject?.subjectType ?: mbSubject?.subjectType ?: 0
+                sType == 1006 || g.any {
+                    it.contains("anim", ignoreCase = true) || it.equals("anime", ignoreCase = true)
+                }
             } else {
                 detail?.genres?.any { it.equals("Animation", ignoreCase = true) } == true
                     || detail?.isHindiDubbed == true
@@ -4124,33 +4148,50 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             )
             repository.saveContinueWatching(entity)
 
-            // Automatically transition to COMPLETED in local watchlist if watched >= 90%
+            // Automatically update watchlist when >= 90% watched:
+            // Only mark COMPLETED for movies or when the final known episode finishes; otherwise mark WATCHING.
             if (effectiveTotal > 0 && progressSeconds >= effectiveTotal * 0.9) {
                 val existingAnime = repository.getAnimeFromDatabase(animeId)
+                val isSeriesItem = when {
+                    isMovieBox -> (mbDetail?.subject?.isSeries ?: mbSubject?.isSeries) == true
+                    existingAnime != null -> !existingAnime.type.equals("movie", ignoreCase = true)
+                    else -> effectiveTotal <= 5000
+                }
+                val knownTotalEpisodes = existingAnime?.totalEpisodes?.takeIf { it > 0 }
+                    ?: mbDetail?.seasons?.sumOf { maxOf(it.maxEpisodes, it.availableEpisodes.maxOrNull() ?: 0) }?.takeIf { it > 0 }
+                    ?: detail?.episodes?.takeIf { it > 0 }
+                    ?: 0
+                val isFinalEpisode = !isSeriesItem || (knownTotalEpisodes > 0 && episodeNumber >= knownTotalEpisodes)
+                val targetStatus = if (isFinalEpisode) "COMPLETED" else "WATCHING"
+
                 if (existingAnime != null) {
-                    repository.updateWatchlistStatus(animeId, "COMPLETED")
+                    if (isFinalEpisode) {
+                        repository.updateWatchlistStatus(animeId, "COMPLETED")
+                    } else if (existingAnime.status == "PLAN_TO_WATCH") {
+                        repository.updateWatchlistStatus(animeId, "WATCHING")
+                    }
                     if (existingAnime.episodeProgress < episodeNumber) {
                         repository.updateWatchlistProgress(animeId, episodeNumber)
                     }
                 } else {
                     val completedType = when {
-                        isMovieBox -> if (mbSubject?.isSeries == true) "tv" else "movie"
+                        isMovieBox -> if (isSeriesItem) "tv" else "movie"
                         animeCatalogRepository.isWorkerAnime(animeId) || animeId < 10_000_000 -> "anime"
-                        effectiveTotal > 5000 -> "movie"
-                        else -> "tv"
+                        isSeriesItem -> "tv"
+                        else -> "movie"
                     }
-                    val completedWatchlistEntity = com.example.data.local.AnimeEntity(
+                    val watchlistEntity = com.example.data.local.AnimeEntity(
                         id = animeId,
                         title = effectiveTitle,
                         coverImage = effectiveCover,
                         bannerImage = effectiveBanner,
                         type = completedType,
-                        status = "COMPLETED",
+                        status = targetStatus,
                         episodeProgress = episodeNumber,
-                        totalEpisodes = episodeNumber,
+                        totalEpisodes = if (knownTotalEpisodes > 0) knownTotalEpisodes else if (!isSeriesItem) 1 else 0,
                         score = 7.5
                     )
-                    repository.saveToWatchlist(completedWatchlistEntity)
+                    repository.saveToWatchlist(watchlistEntity)
                 }
                 checkLocalWatchlistStatus(animeId)
             }
@@ -4305,6 +4346,17 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             android.util.Log.e("AnimeViewModel", "Error reading custom hero config", e)
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        val cb = networkCallback
+        val cm = networkConnectivityManager
+        if (cb != null && cm != null) {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
+        networkConnectivityManager = null
     }
 
     private fun Loge(tag: String, message: String, throwable: Throwable) {

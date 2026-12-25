@@ -68,15 +68,15 @@ fun ProfileAuthBottomSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.60f))
+                .background(com.example.ui.theme.MaQiDesign.Scrim)
                 .hapticClickable(enabled = !isAuthLoading, onClick = onDismiss)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Color(0xFF121212), shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                    .border(BorderStroke(1.dp, Color(0xFF1E1E1E)), shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                    .background(com.example.ui.theme.MaQiDesign.Surface, shape = com.example.ui.theme.MaQiDesign.SheetShape)
+                    .border(BorderStroke(1.dp, com.example.ui.theme.MaQiDesign.Border), shape = com.example.ui.theme.MaQiDesign.SheetShape)
                     .hapticClickable(enabled = true, onClick = {})
                     .padding(horizontal = 24.dp, vertical = 20.dp)
                     .navigationBarsPadding()
@@ -87,12 +87,7 @@ fun ProfileAuthBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(40.dp)
-                                .height(4.dp)
-                                .background(Color(0xFF333333), shape = CircleShape)
-                        )
+                        com.example.ui.theme.MaQiSheetDragHandle()
 
                         Spacer(modifier = Modifier.height(20.dp))
 
@@ -172,7 +167,7 @@ fun ProfileAuthBottomSheet(
                                 )
                             },
                             enabled = !isResendingEmail,
-                            border = BorderStroke(1.dp, Color(0xFF1E1E1E)),
+                            border = BorderStroke(1.dp, com.example.ui.theme.MaQiDesign.BorderStrong),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = Color(0xFF1A1A1A),
                                 contentColor = Color.White
@@ -337,7 +332,7 @@ fun ProfileAuthBottomSheet(
                                     focusedContainerColor = Color(0xFF000000),
                                     unfocusedContainerColor = Color(0xFF000000),
                                     focusedIndicatorColor = AccentBrandRed,
-                                    unfocusedIndicatorColor = Color(0xFF1E1E1E),
+                                    unfocusedIndicatorColor = com.example.ui.theme.MaQiDesign.BorderStrong,
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White
                                 ),
@@ -372,7 +367,7 @@ fun ProfileAuthBottomSheet(
                                     focusedContainerColor = Color(0xFF000000),
                                     unfocusedContainerColor = Color(0xFF000000),
                                     focusedIndicatorColor = AccentBrandRed,
-                                    unfocusedIndicatorColor = Color(0xFF1E1E1E),
+                                    unfocusedIndicatorColor = com.example.ui.theme.MaQiDesign.BorderStrong,
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White
                                 ),

@@ -56,6 +56,7 @@ import com.example.ui.components.distinctBySafeKey
 import com.example.ui.components.resolveDownloadWatchStatus
 import com.example.ui.player.PlayerEpisodeItem
 import com.example.ui.theme.LocalThemeColor
+import com.example.ui.theme.MaQiDesign
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.PureWhite
 import kotlinx.coroutines.Dispatchers
@@ -100,18 +101,22 @@ fun DownloadsScreen(
     val allDbDownloads by animeDao.getAllDownloads().collectAsState(initial = emptyList())
     val continueWatchingList by animeDao.getContinueWatchingList().collectAsState(initial = emptyList())
     val activeDownloadsMap by DownloadManager.activeDownloads.collectAsState()
+    val isQueueRestored by DownloadManager.queueRestored.collectAsState()
 
     // Ensure any paused/interrupted downloads from disk queue are visible immediately
     LaunchedEffect(Unit) {
         DownloadManager.restorePersistedDownloads(context)
     }
 
-    // Automatically purge any 0.0 MB or broken ghost entries from Room DB
-    LaunchedEffect(allDbDownloads) {
+    // Automatically purge only broken/0-byte COMPLETED ghost entries after queue restore completes
+    LaunchedEffect(allDbDownloads, isQueueRestored) {
+        if (!isQueueRestored) return@LaunchedEffect
         withContext(Dispatchers.IO) {
+            val currentActive = DownloadManager.activeDownloads.value
             allDbDownloads.forEach { entity ->
-                val isActivelyRunning = activeDownloadsMap.containsKey(entity.id)
-                if (!isActivelyRunning && !isValidDownloadedEntity(entity)) {
+                val isActivelyRunning = currentActive.containsKey(entity.id)
+                val isCompleted = entity.state.equals("COMPLETED", ignoreCase = true)
+                if (!isActivelyRunning && isCompleted && !isValidDownloadedEntity(entity)) {
                     try {
                         animeDao.deleteDownloadById(entity.id)
                     } catch (_: Exception) {}
@@ -172,7 +177,7 @@ fun DownloadsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF07080D))
+            .background(com.example.ui.theme.MaQiDesign.Background)
     ) {
         if (playingDownload == null) {
             Column(
@@ -271,8 +276,8 @@ fun DownloadsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(84.dp)
-                                    .background(Color(0xFF131420), CircleShape)
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape),
+                                    .background(MaQiDesign.Card, CircleShape)
+                                    .border(0.8.dp, MaQiDesign.BorderStrong, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -293,12 +298,29 @@ fun DownloadsScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Downloaded movies, series, and anime episodes will appear here for offline viewing.",
-                                color = Color(0xFF8E8FA3),
+                                color = Color(0xFF9E9EA8),
                                 fontSize = 13.sp,
                                 fontFamily = MazzardFontFamily,
                                 lineHeight = 18.sp,
                                 textAlign = TextAlign.Center
                             )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Button(
+                                onClick = onBackClick,
+                                shape = MaQiDesign.ButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = themeColor,
+                                    contentColor = Color.Black
+                                ),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
+                            ) {
+                                Text(
+                                    text = "Explore Trending",
+                                    fontFamily = MazzardFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                )
+                            }
                         }
                     }
                 } else {
@@ -541,7 +563,8 @@ fun DownloadsScreen(
             val item = itemToDelete!!
             AlertDialog(
                 onDismissRequest = { itemToDelete = null },
-                containerColor = Color(0xFF171824),
+                containerColor = com.example.ui.theme.MaQiDesign.Surface,
+                shape = com.example.ui.theme.MaQiDesign.DialogShape,
                 title = {
                     Text(
                         text = "Delete Download?",
@@ -670,9 +693,9 @@ private fun StorageTelemetryCard(
     }
 
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF12131D)),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+        shape = MaQiDesign.ButtonShape,
+        colors = CardDefaults.cardColors(containerColor = MaQiDesign.Card),
+        border = BorderStroke(0.8.dp, MaQiDesign.Border),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {

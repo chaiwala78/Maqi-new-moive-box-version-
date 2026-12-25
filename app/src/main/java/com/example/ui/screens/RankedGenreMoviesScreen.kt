@@ -117,14 +117,14 @@ fun RankedGenreMoviesScreen(
     )
 
     Scaffold(
-        containerColor = Color(0xFF070709),
+        containerColor = com.example.ui.theme.MaQiDesign.Background,
         topBar = {
-            // Sleek Scroll-Reactive Glassmorphic App Bar
+            // Sleek Scroll-Reactive Matte App Bar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Color(0xFF070709).copy(alpha = (appBarAlpha * 0.94f).coerceIn(0f, 1f))
+                        com.example.ui.theme.MaQiDesign.Background.copy(alpha = (appBarAlpha * 0.94f).coerceIn(0f, 1f))
                     )
                     .statusBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -136,7 +136,7 @@ fun RankedGenreMoviesScreen(
                             .align(Alignment.BottomCenter)
                             .graphicsLayer { alpha = appBarAlpha },
                         thickness = 0.8.dp,
-                        color = themeColor.copy(alpha = 0.22f * appBarAlpha)
+                        color = com.example.ui.theme.MaQiDesign.BorderStrong.copy(alpha = appBarAlpha)
                     )
                 }
 
@@ -146,14 +146,14 @@ fun RankedGenreMoviesScreen(
                         .height(48.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Circular Back Button with subtle theme touch
+                    // Circular Back Button aligned with MaQiDesign
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF141419))
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                            .background(com.example.ui.theme.MaQiDesign.CardElevated)
+                            .border(0.8.dp, com.example.ui.theme.MaQiDesign.BorderStrong, CircleShape)
                             .clickable {
                                 haptic()
                                 onBackClick()
@@ -206,52 +206,10 @@ fun RankedGenreMoviesScreen(
                 .padding(innerPadding)
         ) {
             if (isLoading && rankedAnimeList.isEmpty()) {
-                // Skeleton loading state
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    item {
-                        Column(modifier = Modifier.padding(bottom = 8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(160.dp)
-                                    .height(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF1E1E28))
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(220.dp)
-                                    .height(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF1E1E28))
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(140.dp)
-                                    .height(16.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF1E1E28))
-                            )
-                        }
-                    }
-                    items(5) {
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF111217)),
-                            border = BorderStroke(1.dp, Color(0xFF20212B)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(174.dp)
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize())
-                        }
-                    }
-                }
+                com.example.ui.components.MaQiRankedListSkeleton(
+                    itemCount = 5,
+                    showHeader = true
+                )
             } else if (rankedAnimeList.isEmpty()) {
                 // Empty state
                 Column(
@@ -463,7 +421,7 @@ fun RankedMovieCardItem(
         1 -> Brush.horizontalGradient(listOf(themeColor, themeColor.copy(alpha = 0.85f)))
         2 -> Brush.horizontalGradient(listOf(Color(0xFFFF6A00), Color(0xFFF97316)))
         3 -> Brush.horizontalGradient(listOf(Color(0xFFF97316), Color(0xFFFB923C)))
-        4 -> Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF3B82F6)))
+        4 -> Brush.horizontalGradient(listOf(com.example.ui.theme.MaQiDesign.CardElevated, themeColor.copy(alpha = 0.65f)))
         else -> Brush.horizontalGradient(listOf(themeColor.copy(alpha = 0.80f), themeColor.copy(alpha = 0.60f)))
     }
 
@@ -501,8 +459,8 @@ fun RankedMovieCardItem(
 
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF101116)),
-        border = BorderStroke(1.dp, Color(0xFF1D1F28)),
+        colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.MaQiDesign.Card),
+        border = BorderStroke(0.8.dp, com.example.ui.theme.MaQiDesign.Border),
         modifier = modifier
             .fillMaxWidth()
             .clickable {

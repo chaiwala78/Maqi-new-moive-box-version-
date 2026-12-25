@@ -190,17 +190,24 @@ object MovieBoxMobileBff {
      * (`POST /wefeed-mobile-bff/user-api/visitor-login` with `{}`) required by `subject-api/search/v2`.
      * Tokens last ~90 days; cached in RAM and auto-refreshed before expiry or on 401/441.
      */
-    private suspend fun ensureVisitorToken(forceRefresh: Boolean = false): String? {
+    private suspend fun ensureVisitorToken(
+        forceRefresh: Boolean = false,
+        failedToken: String? = null
+    ): String? {
         val now = System.currentTimeMillis()
         val current = cachedVisitorToken
-        if (!forceRefresh && current.isNotBlank() && now < cachedVisitorTokenExpMs) {
-            return current
+        if (current.isNotBlank() && now < cachedVisitorTokenExpMs) {
+            if (!forceRefresh || (failedToken != null && current != failedToken)) {
+                return current
+            }
         }
         return visitorTokenMutex.withLock {
             val recheckNow = System.currentTimeMillis()
             val recheckTok = cachedVisitorToken
-            if (!forceRefresh && recheckTok.isNotBlank() && recheckNow < cachedVisitorTokenExpMs) {
-                return@withLock recheckTok
+            if (recheckTok.isNotBlank() && recheckNow < cachedVisitorTokenExpMs) {
+                if (!forceRefresh || (failedToken != null && recheckTok != failedToken)) {
+                    return@withLock recheckTok
+                }
             }
             val path = "/wefeed-mobile-bff/user-api/visitor-login"
             for (host in orderedMobileHosts()) {
@@ -515,10 +522,8 @@ object MovieBoxMobileBff {
                             words.add(w.trim())
                         }
                     }
-                    if (words.isNotEmpty()) {
-                        markMobileHostHealthy(host)
-                        return@withContext Result.success(words.distinct().take(8))
-                    }
+                    markMobileHostHealthy(host)
+                    return@withContext Result.success(words.distinct().take(8))
                 }
             } catch (e: Exception) {
                 lastErr = e.message ?: "err"
@@ -686,7 +691,7 @@ object MovieBoxMobileBff {
                 if (okJson != null) return okJson
                 if (needsRefresh) {
                     refreshed = true
-                    val fresh = ensureVisitorToken(forceRefresh = true) ?: continue
+                    val fresh = ensureVisitorToken(forceRefresh = true, failedToken = token) ?: continue
                     token = fresh
                     val retryReq = buildSignedRequest(method, fullUrl, host, jsonBody, bearerToken = token)
                     client.newCall(retryReq).execute().use { retryResp ->

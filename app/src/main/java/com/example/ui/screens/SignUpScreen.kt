@@ -39,9 +39,9 @@ import com.example.R
 import com.example.data.ProfileSyncManager
 import com.example.ui.theme.*
 
-private val ScreenBackground = Color(0xFF09090B)
-private val FieldBackground = Color(0xFF121216)
-private val FieldBorder = Color(0xFF22222A)
+private val ScreenBackground = com.example.ui.theme.MaQiDesign.Background
+private val FieldBackground = com.example.ui.theme.MaQiDesign.Card
+private val FieldBorder = com.example.ui.theme.MaQiDesign.BorderStrong
 private val TextMuted = Color(0xFFA1A1AA)
 private val TextPlaceholder = Color(0xFF71717A)
 

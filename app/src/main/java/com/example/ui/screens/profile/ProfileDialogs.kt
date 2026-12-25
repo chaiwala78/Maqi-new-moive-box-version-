@@ -39,11 +39,12 @@ import com.example.ui.components.AnimeAvatar
 import com.example.ui.components.VisualUserGuideContent
 import com.example.ui.theme.hapticClickable
 import com.example.ui.theme.AppThemeConfig
+import com.example.ui.theme.MaQiDesign
 import com.example.ui.theme.MazzardFontFamily
 
-private val SurfaceColor = Color(0xFF16171A)
-private val CardBorderColor = Color(0xFF232427)
-private val PureBlackColor = Color(0xFF0A0A0C)
+private val SurfaceColor = MaQiDesign.Surface
+private val CardBorderColor = MaQiDesign.Border
+private val PureBlackColor = MaQiDesign.Background
 private val AccentBrandRed = Color(0xFFE50914)
 private val WhiteColor = Color(0xFFFFFFFF)
 private val SecondaryTextColor = Color(0xFFA1A1AA)
@@ -352,6 +353,7 @@ fun ProfileLogoutDialog(
             }
         },
         containerColor = SurfaceColor,
+        shape = MaQiDesign.DialogShape,
         textContentColor = SecondaryTextColor,
         text = {
             Text(
@@ -393,6 +395,7 @@ fun ProfileResetDialog(
             )
         },
         containerColor = SurfaceColor,
+        shape = MaQiDesign.DialogShape,
         textContentColor = SecondaryTextColor,
         text = {
             Text(
@@ -450,6 +453,7 @@ fun ProfileDeleteAccountDialog(
             }
         },
         containerColor = SurfaceColor,
+        shape = MaQiDesign.DialogShape,
         textContentColor = SecondaryTextColor,
         text = {
             Text(
@@ -511,6 +515,7 @@ fun DeleteHistoryItemDialog(
             }
         },
         containerColor = SurfaceColor,
+        shape = MaQiDesign.DialogShape,
         textContentColor = SecondaryTextColor,
         text = {
             Text(

@@ -500,15 +500,18 @@ internal fun GlassBarSurface(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val glassSurfaceColor = Color(0xFF1C1C1E)
-    val fillAlpha = if (blurTransparency) 0.82f else 0.95f
-    val fill = glassSurfaceColor.copy(alpha = fillAlpha)
+    val fillAlpha = if (isAmoled) 0.96f else if (blurTransparency) 0.88f else 0.96f
+    val fill = if (isAmoled) {
+        com.example.ui.theme.MaQiDesign.Background.copy(alpha = fillAlpha)
+    } else {
+        com.example.ui.theme.MaQiDesign.Surface.copy(alpha = fillAlpha)
+    }
 
     val edgeBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.27f),
-                Color.White.copy(alpha = 0.02f)
+                com.example.ui.theme.MaQiDesign.BorderStrong,
+                com.example.ui.theme.MaQiDesign.Border
             )
         )
     }
@@ -516,7 +519,7 @@ internal fun GlassBarSurface(
     val topSheenBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.045f),
                 Color.Transparent
             )
         )
@@ -532,7 +535,7 @@ internal fun GlassBarSurface(
                 } else Modifier
             )
             .border(
-                width = 0.75.dp,
+                width = 0.8.dp,
                 brush = edgeBrush,
                 shape = shape
             )
@@ -623,9 +626,9 @@ fun GlassmorphicBottomBar(
                     )
                     .background(
                         if (isAmoled) {
-                            if (blurTransparency) Color(0xFA000000) else Color(0xFF000000)
+                            if (blurTransparency) com.example.ui.theme.MaQiDesign.Background.copy(alpha = 0.96f) else com.example.ui.theme.MaQiDesign.Background
                         } else {
-                            if (blurTransparency) Color(0xF4121214) else Color(0xFF121214)
+                            if (blurTransparency) com.example.ui.theme.MaQiDesign.Surface.copy(alpha = 0.94f) else com.example.ui.theme.MaQiDesign.Surface
                         }
                     )
             )
@@ -637,8 +640,8 @@ fun GlassmorphicBottomBar(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(0.6.dp)
-                        .background(Color.White.copy(alpha = 0.12f))
+                        .height(0.8.dp)
+                        .background(com.example.ui.theme.MaQiDesign.Border)
                 )
                 Box(
                     modifier = Modifier
@@ -744,8 +747,7 @@ fun GlassmorphicBottomBar(
         )
 
         val barShape = RoundedCornerShape(50)
-        // Exact NuvioMobile surface color & pill surface color
-        val baseSurfaceColor = Color(0xFF1C1C1E).copy(alpha = 0.82f)
+        val baseSurfaceColor = com.example.ui.theme.MaQiDesign.Surface.copy(alpha = 0.88f)
         val selectedSurface = activeColor.copy(alpha = 0.16f)
         val insetPx = with(density) { 4.dp.toPx() }
         var barWidthPx by remember { mutableFloatStateOf(0f) }

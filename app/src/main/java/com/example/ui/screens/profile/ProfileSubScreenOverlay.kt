@@ -41,14 +41,15 @@ import com.example.ui.components.VisualUserGuideContent
 import com.example.ui.theme.hapticClickable
 import com.example.ui.screens.DevelopersScreen
 import com.example.ui.theme.AppThemeConfig
+import com.example.ui.theme.MaQiDesign
 import com.example.ui.theme.MazzardFontFamily
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
-private val SurfaceColor = Color(0xFF16171A)
-private val CardBorderColor = Color(0xFF232427)
-private val PureBlackColor = Color(0xFF0A0A0C)
+private val SurfaceColor = MaQiDesign.Card
+private val CardBorderColor = MaQiDesign.Border
+private val PureBlackColor = MaQiDesign.Background
 private val AccentBrandRed = Color(0xFFE50914)
 private val WhiteColor = Color(0xFFFFFFFF)
 private val SecondaryTextColor = Color(0xFFA1A1AA)

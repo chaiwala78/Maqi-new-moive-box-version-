@@ -128,9 +128,15 @@ class HlsDownloader(private val context: Context) {
     ): HlsDownloadResult = withContext(Dispatchers.IO) {
         Log.d(TAG, "Starting offline download for $animeTitle - S${seasonNumber}E${episodeNumber} [$targetQuality, $targetLanguage]")
 
-        val safeTitle = animeTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
         val normalizedQuality = targetQuality.ifBlank { "720p" }
-        val dirName = "${safeTitle}_s${seasonNumber}e${episodeNumber}_${normalizedQuality}"
+        val dirName = DownloadManager.buildDownloadDirName(
+            animeId = animeId,
+            animeTitle = animeTitle,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            quality = normalizedQuality,
+            language = targetLanguage
+        )
         val downloadDir = File(context.filesDir, "downloads/$dirName").apply { mkdirs() }
         val metaFile = File(downloadDir, META_FILE_NAME)
 

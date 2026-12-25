@@ -80,6 +80,8 @@ import com.example.ui.components.rememberHeroStretchOverscroll
 import com.example.ui.components.MaQiDetailCollapsingTopBar
 import com.example.ui.components.MaQiRatingBadgeRow
 import com.example.ui.components.MaQiToaster
+import com.example.ui.components.MaQiFastScrollbar
+import com.example.ui.components.captureContainerOrigin
 import com.example.ui.components.maqiCardDepth
 import com.example.ui.theme.*
 import java.io.ByteArrayInputStream
@@ -1141,6 +1143,16 @@ fun AnimeWorkerDetailsScreen(
                                     },
                                     isActive = isCurrentDownloaded,
                                     iconTint = if (isCurrentDownloaded) Color(0xFF00E676) else if (isCurrentlyDownloading) themeColor else null,
+                                    leadingIcon = {
+                                        com.example.ui.components.LibraryDownloadIcon(
+                                            isDownloaded = isCurrentDownloaded,
+                                            downloadState = activeForCurrentEp?.state,
+                                            progressPercent = activeForCurrentEp?.progressPercent ?: 0,
+                                            size = 16.dp,
+                                            idleTint = PureWhite,
+                                            accentColor = themeColor
+                                        )
+                                    },
                                     onClick = {
                                         triggerHaptic()
                                         if (currentStreamUrl.isBlank() || currentStreamUrl == "about:blank") {
@@ -1676,10 +1688,10 @@ fun AnimeWorkerDetailsScreen(
             ModalBottomSheet(
                 onDismissRequest = { showMoreDetailsSheet = false },
                 sheetState = sheetState,
-                containerColor = DeepGrey,
-                scrimColor = Color.Black.copy(alpha = 0.7f),
-                dragHandle = null,
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                containerColor = com.example.ui.theme.MaQiDesign.Surface,
+                scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+                dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() },
+                shape = com.example.ui.theme.MaQiDesign.SheetShape
             ) {
                 val moreDetailsScroll = rememberScrollState()
                 val heroStretch = rememberHeroStretchOverscroll(isAtTop = { moreDetailsScroll.value == 0 })
@@ -1836,9 +1848,12 @@ fun AnimeWorkerDetailsScreen(
                             fontFamily = MazzardFontFamily
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
+                        com.example.ui.components.ExpandableText(
                             text = cleanDescription,
-                            color = Color(0xFFCCCCCC),
+                            collapsedMaxLines = 4,
+                            textColor = Color(0xFFCCCCCC),
+                            toggleColor = themeColor,
+                            fadeColor = com.example.ui.theme.MaQiDesign.Surface,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                             fontFamily = MazzardFontFamily
@@ -1978,16 +1993,10 @@ fun AnimeWorkerDetailsScreen(
         if (showAllEpisodesSheet) {
             ModalBottomSheet(
                 onDismissRequest = { showAllEpisodesSheet = false },
-                containerColor = Color(0xFF14141A),
-                scrimColor = Color.Black.copy(alpha = 0.65f),
-                dragHandle = {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 10.dp, bottom = 6.dp)
-                            .size(width = 38.dp, height = 4.dp)
-                            .background(Color(0xFF383842), CircleShape)
-                    )
-                }
+                containerColor = com.example.ui.theme.MaQiDesign.Surface,
+                scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+                shape = com.example.ui.theme.MaQiDesign.SheetShape,
+                dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() }
             ) {
                 Column(
                     modifier = Modifier
@@ -2021,80 +2030,98 @@ fun AnimeWorkerDetailsScreen(
                     val allEpisodesSorted = remember(activeEpisodes, isAnimeEpisodeOrderDescending) {
                         if (isAnimeEpisodeOrderDescending) activeEpisodes.reversed() else activeEpisodes
                     }
-                    LazyColumn(
+                    val allEpisodesListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .heightIn(max = 420.dp)
                     ) {
-                        items(allEpisodesSorted) { epNum ->
-                            val isCurrentEp = selectedEpisodeNumber == epNum
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isCurrentEp) themeColor.copy(alpha = 0.2f) else Color(0xFF1C1C24)
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (isCurrentEp) themeColor else Color(0xFF282832),
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .bouncyClickable(pressedScale = 0.97f) {
-                                        selectedEpisodeNumber = epNum
-                                        showAllEpisodesSheet = false
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(
-                                                if (isCurrentEp) themeColor else Color(0xFF262632)
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "%02d".format(epNum),
-                                            color = if (isCurrentEp) Color.Black else Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            fontFamily = MazzardFontFamily
+                        LazyColumn(
+                            state = allEpisodesListState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 420.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(allEpisodesSorted) { epNum ->
+                                val isCurrentEp = selectedEpisodeNumber == epNum
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isCurrentEp) themeColor.copy(alpha = 0.2f) else Color(0xFF1C1C24)
                                         )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(
-                                            text = "Episode $epNum",
-                                            color = if (isCurrentEp) themeColor else Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = MazzardFontFamily
+                                        .border(
+                                            1.dp,
+                                            if (isCurrentEp) themeColor else Color(0xFF282832),
+                                            RoundedCornerShape(10.dp)
                                         )
-                                        Text(
-                                            text = "24m • Full HD",
-                                            color = Color(0xFF888892),
-                                            fontSize = 11.5.sp,
-                                            fontFamily = MazzardFontFamily
-                                        )
+                                        .bouncyClickable(pressedScale = 0.97f) {
+                                            selectedEpisodeNumber = epNum
+                                            showAllEpisodesSheet = false
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (isCurrentEp) themeColor else Color(0xFF262632)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "%02d".format(epNum),
+                                                color = if (isCurrentEp) Color.Black else Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = "Episode $epNum",
+                                                color = if (isCurrentEp) themeColor else Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                            Text(
+                                                text = "24m • Full HD",
+                                                color = Color(0xFF888892),
+                                                fontSize = 11.5.sp,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        }
                                     }
-                                }
 
-                                if (isCurrentEp) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Playing",
-                                        tint = themeColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    if (isCurrentEp) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = "Playing",
+                                            tint = themeColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
+
+                        MaQiFastScrollbar(
+                            listState = allEpisodesListState,
+                            itemCount = allEpisodesSorted.size,
+                            minItemsToShow = 20,
+                            thumbColor = themeColor,
+                            labelForIndex = { idx ->
+                                "Ep ${allEpisodesSorted.getOrNull(idx) ?: (idx + 1)}"
+                            }
+                        )
                     }
                 }
             }
@@ -2111,6 +2138,7 @@ private fun ActionPillButton(
     label: String,
     isActive: Boolean = false,
     iconTint: Color? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val themeColor = LocalThemeColor.current
@@ -2157,14 +2185,20 @@ private fun ActionPillButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = effectiveTint,
-                modifier = Modifier
-                    .size(15.dp)
-                    .graphicsLayer(scaleX = iconScale, scaleY = iconScale)
-            )
+            if (leadingIcon != null) {
+                Box(modifier = Modifier.graphicsLayer(scaleX = iconScale, scaleY = iconScale)) {
+                    leadingIcon()
+                }
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = effectiveTint,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .graphicsLayer(scaleX = iconScale, scaleY = iconScale)
+                )
+            }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
@@ -2234,6 +2268,7 @@ private fun RecommendationItemCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .captureContainerOrigin()
             .clickable(onClick = onClick)
     ) {
         // Poster Image with 14.dp radius and bottom rating/year bar

@@ -38,8 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 
-private val LayoutCanvasColor = Color(0xFF0F1015)
-private val SurfaceCardColor = Color(0xFF191B24)
+private val LayoutCanvasColor = com.example.ui.theme.MaQiDesign.Background
+private val SurfaceCardColor = com.example.ui.theme.MaQiDesign.Card
 private val BorderLineColor = Color(0xFF282B38)
 private val MutedTextColor = Color(0xFF8E93A2)
 

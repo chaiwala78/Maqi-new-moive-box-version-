@@ -59,6 +59,7 @@ import com.example.ui.components.PersistentSearchBar
 import com.example.ui.components.SearchSuggestionEngine
 import com.example.ui.components.DidYouMeanBanner
 import com.example.ui.components.SearchZeroResultsView
+import com.example.ui.components.captureContainerOrigin
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.pressScaleEffect
@@ -139,10 +140,10 @@ fun SearchScreen(
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
-            containerColor = Color(0xFF1E1E1E),
+            containerColor = MaQiDesign.Surface,
             titleContentColor = PureWhite,
             textContentColor = LightGreyText,
-            shape = RoundedCornerShape(16.dp),
+            shape = MaQiDesign.DialogShape,
             title = {
                 Text(
                     text = "Clear search history?",
@@ -825,6 +826,7 @@ fun SearchScreen(
                                         scaleX = itemScale.value
                                         scaleY = itemScale.value
                                     }
+                                    .captureContainerOrigin()
                                     .clickable {
                                         onAnimeClick(anime.id)
                                     }

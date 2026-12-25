@@ -220,17 +220,12 @@ object MovieBoxClient {
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val now = System.currentTimeMillis()
-            val merged = mutableMapOf<String, Cookie>()
             val hostKey = rootDomain(url.host)
-            cookieStore[hostKey]?.values?.filter { it.expiresAt >= now }?.forEach {
-                merged[it.name] = it
-            }
-            if (merged.isEmpty()) {
-                cookieStore.values.forEach { map ->
-                    map.values.filter { it.expiresAt >= now }.forEach { merged.putIfAbsent(it.name, it) }
-                }
-            }
-            return merged.values.toList()
+            return cookieStore[hostKey]
+                ?.values
+                ?.filter { it.expiresAt >= now }
+                ?.toList()
+                .orEmpty()
         }
     }
 
@@ -1624,10 +1619,12 @@ object MovieBoxClient {
         if (!preferLegacyWebH5 && subject.subjectId.isNotBlank()) {
             val mobileBundle = MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, se, ep).getOrNull()
                 ?.takeIf { it.streams.isNotEmpty() }
-                ?: run {
+                ?: if (!subject.isSeries || (se == 0 && ep == 0)) {
                     val altSe = if (se == 0 && ep == 0) 1 else 0
                     val altEp = if (se == 0 && ep == 0) 1 else 0
                     MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, altSe, altEp).getOrNull()
+                } else {
+                    null
                 }
             if (mobileBundle != null && mobileBundle.streams.isNotEmpty()) {
                 return@withContext mobileBundle
@@ -2129,7 +2126,11 @@ object MovieBoxClient {
             .addHeader("X-Forwarded-For", spoofIp)
             .addHeader("X-Real-IP", spoofIp)
 
-        if (guestJwtOrCookie.isNotBlank() && guestJwtOrCookie.count { it == '.' } == 2) {
+        val reqHost = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull().orEmpty()
+        val isTrustedBffHost = reqHost.contains("aoneroom.com") ||
+            reqHost.contains("moviebox") ||
+            reqHost.contains("netfilm")
+        if (isTrustedBffHost && guestJwtOrCookie.isNotBlank() && guestJwtOrCookie.count { it == '.' } == 2) {
             builder.addHeader("Authorization", "Bearer $guestJwtOrCookie")
         }
         return builder
@@ -2672,12 +2673,16 @@ object MovieBoxClient {
 
                 val customHeaders = buildHeadersForStreamUrl(url).toMutableMap()
                 val signCookie = cleanOptString(s, "signCookie")
+                    .replace("\r", "").replace("\n", "").trim()
                 if (signCookie.isNotBlank()) customHeaders["Cookie"] = signCookie
                 val hdrObj = s.optJSONObject("headers")
                 if (hdrObj != null) {
                     hdrObj.keys().forEach { k ->
-                        val v = cleanOptString(hdrObj, k)
-                        if (v.isNotBlank()) customHeaders[k] = v
+                        val cleanKey = k.replace("\r", "").replace("\n", "").trim()
+                        val lowerKey = cleanKey.lowercase()
+                        if (cleanKey.isBlank() || lowerKey == "host" || lowerKey == "content-length") return@forEach
+                        val v = cleanOptString(hdrObj, k).replace("\r", "").replace("\n", "").trim()
+                        if (v.isNotBlank()) customHeaders[cleanKey] = v
                     }
                 }
 

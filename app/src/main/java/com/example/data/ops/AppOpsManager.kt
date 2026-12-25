@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 data class ContentOverride(
@@ -47,8 +49,10 @@ object AppOpsManager {
     private const val KEY_IS_BANNED = "is_device_banned"
     private const val KEY_BAN_REASON = "ban_reason"
     private const val KEY_LAST_OVERRIDES_MS = "last_overrides_ms"
+    private const val KEY_OVERRIDES_JSON = "cached_overrides_json"
     private const val CACHE_TTL_MS = 6L * 60 * 60 * 1000L
-    private const val ERROR_DEDUPE_MS = 5L * 60 * 1000L
+    private const val ERROR_DEDUPE_MS = 30L * 60 * 1000L
+    private const val ERROR_SAMPLE_RATE = 0.01 // 1% sampling to prevent outage write storms on Spark free tier
     private const val SEARCH_DEDUPE_MS = 3L * 60 * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,21 +73,101 @@ object AppOpsManager {
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _isDeviceBanned.value = prefs.getBoolean(KEY_IS_BANNED, false)
         _banReason.value = prefs.getString(KEY_BAN_REASON, "") ?: ""
+        _overrides.value = loadCachedOverrides(prefs)
         checkDeviceBanIfStale(appCtx)
         fetchOverridesIfStale(appCtx)
+    }
+
+    private fun loadCachedOverrides(prefs: android.content.SharedPreferences): List<ContentOverride> {
+        val raw = prefs.getString(KEY_OVERRIDES_JSON, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        ContentOverride(
+                            id = obj.optString("id", ""),
+                            contentId = obj.optString("contentId", ""),
+                            title = obj.optString("title", ""),
+                            mediaType = obj.optString("mediaType", "movie"),
+                            season = if (obj.has("season") && !obj.isNull("season")) obj.optInt("season") else null,
+                            episode = if (obj.has("episode") && !obj.isNull("episode")) obj.optInt("episode") else null,
+                            streamUrl = obj.optString("streamUrl", ""),
+                            mirrorUrl = obj.optString("mirrorUrl", ""),
+                            hidden = obj.optBoolean("hidden", false),
+                            dmcaReason = obj.optString("dmcaReason", ""),
+                            pinned = obj.optBoolean("pinned", false),
+                            boostRank = obj.optInt("boostRank", 0)
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse cached overrides: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun serializeOverrides(list: List<ContentOverride>): String {
+        val arr = JSONArray()
+        list.forEach { o ->
+            val obj = JSONObject().apply {
+                put("id", o.id)
+                put("contentId", o.contentId)
+                put("title", o.title)
+                put("mediaType", o.mediaType)
+                if (o.season != null) put("season", o.season)
+                if (o.episode != null) put("episode", o.episode)
+                put("streamUrl", o.streamUrl)
+                put("mirrorUrl", o.mirrorUrl)
+                put("hidden", o.hidden)
+                put("dmcaReason", o.dmcaReason)
+                put("pinned", o.pinned)
+                put("boostRank", o.boostRank)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
     }
 
     fun checkDeviceBanIfStale(context: Context, force: Boolean = false) {
         val appCtx = context.applicationContext
         scope.launch {
             try {
-                if (FirebaseApp.getApps(appCtx).isEmpty()) return@launch
                 val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val now = System.currentTimeMillis()
                 val last = prefs.getLong(KEY_LAST_BAN_CHECK_MS, 0L)
                 if (!force && (now - last) < CACHE_TTL_MS) return@launch
 
                 val deviceId = DeviceTelemetryManager.getDeviceId(appCtx)
+
+                // Prefer unified static CDN config.json (0 Firestore reads on 30k+ DAU)
+                val staticRoot = com.example.data.config.StaticConfigClient.fetchIfStale(appCtx, force)
+                val staticBans = com.example.data.config.StaticConfigClient.getBannedDevicesArray(staticRoot)
+                if (staticBans != null) {
+                    var activeBan = false
+                    var reason = ""
+                    for (i in 0 until staticBans.length()) {
+                        val entry = staticBans.optJSONObject(i) ?: continue
+                        if (entry.optString("deviceId") == deviceId) {
+                            val expiresAt = if (entry.has("expiresAt") && !entry.isNull("expiresAt")) entry.optLong("expiresAt") else null
+                            activeBan = entry.optBoolean("active", true) && (expiresAt == null || expiresAt > now)
+                            reason = if (activeBan) entry.optString("reason", "Access restricted") else ""
+                            break
+                        }
+                    }
+                    _isDeviceBanned.value = activeBan
+                    _banReason.value = reason
+                    prefs.edit()
+                        .putLong(KEY_LAST_BAN_CHECK_MS, now)
+                        .putBoolean(KEY_IS_BANNED, activeBan)
+                        .putString(KEY_BAN_REASON, reason)
+                        .apply()
+                    return@launch
+                }
+
+                if (FirebaseApp.getApps(appCtx).isEmpty()) return@launch
                 val doc = FirebaseFirestore.getInstance()
                     .collection("banned_devices")
                     .document(deviceId)
@@ -113,12 +197,46 @@ object AppOpsManager {
         val appCtx = context.applicationContext
         scope.launch {
             try {
-                if (FirebaseApp.getApps(appCtx).isEmpty()) return@launch
                 val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val now = System.currentTimeMillis()
                 val last = prefs.getLong(KEY_LAST_OVERRIDES_MS, 0L)
-                if (!force && (now - last) < CACHE_TTL_MS) return@launch
+                val hasCachedJson = prefs.contains(KEY_OVERRIDES_JSON)
+                if (!force && hasCachedJson && (now - last) < CACHE_TTL_MS) return@launch
 
+                // Prefer unified static CDN config.json (0 Firestore reads on 30k+ DAU)
+                val staticRoot = com.example.data.config.StaticConfigClient.fetchIfStale(appCtx, force)
+                val staticOverrides = com.example.data.config.StaticConfigClient.getContentOverridesArray(staticRoot)
+                if (staticOverrides != null) {
+                    val list = buildList(staticOverrides.length()) {
+                        for (i in 0 until staticOverrides.length()) {
+                            val obj = staticOverrides.optJSONObject(i) ?: continue
+                            add(
+                                ContentOverride(
+                                    id = obj.optString("id", ""),
+                                    contentId = obj.optString("contentId", ""),
+                                    title = obj.optString("title", ""),
+                                    mediaType = obj.optString("mediaType", "movie"),
+                                    season = if (obj.has("season") && !obj.isNull("season")) obj.optInt("season") else null,
+                                    episode = if (obj.has("episode") && !obj.isNull("episode")) obj.optInt("episode") else null,
+                                    streamUrl = obj.optString("streamUrl", ""),
+                                    mirrorUrl = obj.optString("mirrorUrl", ""),
+                                    hidden = obj.optBoolean("hidden", false),
+                                    dmcaReason = obj.optString("dmcaReason", ""),
+                                    pinned = obj.optBoolean("pinned", false),
+                                    boostRank = obj.optInt("boostRank", 0)
+                                )
+                            )
+                        }
+                    }
+                    _overrides.value = list
+                    prefs.edit()
+                        .putLong(KEY_LAST_OVERRIDES_MS, now)
+                        .putString(KEY_OVERRIDES_JSON, serializeOverrides(list))
+                        .apply()
+                    return@launch
+                }
+
+                if (FirebaseApp.getApps(appCtx).isEmpty()) return@launch
                 val snap = FirebaseFirestore.getInstance()
                     .collection("content_overrides")
                     .limit(100)
@@ -142,7 +260,10 @@ object AppOpsManager {
                     )
                 }
                 _overrides.value = list
-                prefs.edit().putLong(KEY_LAST_OVERRIDES_MS, now).apply()
+                prefs.edit()
+                    .putLong(KEY_LAST_OVERRIDES_MS, now)
+                    .putString(KEY_OVERRIDES_JSON, serializeOverrides(list))
+                    .apply()
             } catch (e: Exception) {
                 Log.w(TAG, "Content overrides fetch skipped: ${e.message}")
             }
@@ -234,6 +355,9 @@ object AppOpsManager {
         if (prev != null && (now - prev) < ERROR_DEDUPE_MS) return
         recentErrorKeys[dedupeKey] = now
 
+        // 1% sampling so a single upstream server outage cannot flood Firestore with 30k writes
+        if (kotlin.random.Random.nextDouble() >= ERROR_SAMPLE_RATE) return
+
         scope.launch {
             try {
                 val payload = hashMapOf<String, Any>(
@@ -248,6 +372,7 @@ object AppOpsManager {
                     "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}".take(64),
                     "androidRelease" to "Android ${Build.VERSION.RELEASE}",
                     "appVersion" to BuildConfig.VERSION_NAME,
+                    "sampled" to true,
                     "createdAt" to now
                 )
                 FirebaseFirestore.getInstance()
@@ -259,29 +384,10 @@ object AppOpsManager {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun logSearchEvent(query: String, resultCount: Int, category: String = "Home") {
-        val clean = query.trim().take(120)
-        if (clean.length < 2) return
-        val key = "${clean.lowercase()}|$category|${if (resultCount == 0) 0 else 1}"
-        val now = System.currentTimeMillis()
-        val prev = recentSearchKeys[key]
-        if (prev != null && (now - prev) < SEARCH_DEDUPE_MS) return
-        recentSearchKeys[key] = now
-
-        scope.launch {
-            try {
-                val payload = hashMapOf<String, Any>(
-                    "query" to clean,
-                    "category" to category.take(32),
-                    "resultCount" to resultCount.coerceAtLeast(0),
-                    "createdAt" to now
-                )
-                FirebaseFirestore.getInstance()
-                    .collection("search_events")
-                    .add(payload)
-            } catch (_: Throwable) {
-                // Non-fatal analytics write
-            }
-        }
+        // Disabled for Firestore Spark free-tier scaling (30k DAU searches would burn >100k writes/day).
+        // Kept as a no-op stub so existing callers stay intact.
+        return
     }
 }

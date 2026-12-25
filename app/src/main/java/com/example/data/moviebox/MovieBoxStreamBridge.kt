@@ -56,16 +56,23 @@ object MovieBoxStreamBridge {
             }
         }
 
-        val resolvedSubject = subject ?: return null
+        var effectiveSubject = overrideSubject ?: subject ?: return null
+        if (effectiveSubject.detailPath.isBlank()) {
+            val detailRes = MovieBoxClient.fetchDetail(effectiveSubject)
+            detailRes.onSuccess { det ->
+                MovieBoxCatalogBridge.cacheDetail(localId, det)
+                effectiveSubject = det.subject
+            }
+        }
 
-        val isSeries = resolvedSubject.isSeries
+        val isSeries = effectiveSubject.isSeries
         val effSeason = if (isSeries) seasonNumber.coerceAtLeast(1) else 0
         val effEpisode = if (isSeries) episodeNumber.coerceAtLeast(1) else 0
 
         // Check Admin Panel stream override before hitting upstream servers
         val mediaTypeKey = if (isSeries) "tv" else "movie"
         val override = com.example.data.ops.AppOpsManager.findStreamOverride(
-            contentId = resolvedSubject.subjectId,
+            contentId = effectiveSubject.subjectId,
             mediaType = mediaTypeKey,
             season = if (isSeries) effSeason else null,
             episode = if (isSeries) effEpisode else null
@@ -84,6 +91,16 @@ object MovieBoxStreamBridge {
                 lower.contains(".m3u8") -> "hls"
                 else -> "mp4"
             }
+            val needsMovieBoxReferer = lower.contains("hakunaymatata") ||
+                lower.contains("aoneroom") ||
+                lower.contains("netfilm") ||
+                lower.contains("moviebox") ||
+                lower.contains("inmoviebox")
+            val overrideHeaders = if (needsMovieBoxReferer) {
+                mapOf("Referer" to MovieBoxClient.getActiveReferer())
+            } else {
+                emptyMap()
+            }
             val link = com.example.data.extractor.ExtractedStreamLink(
                 id = "ops_override_${override?.id.orEmpty()}",
                 name = "Official Direct HD",
@@ -91,7 +108,7 @@ object MovieBoxStreamBridge {
                 url = overrideUrl,
                 type = ovType,
                 audio = "Original",
-                headers = mapOf("Referer" to MovieBoxClient.getActiveReferer())
+                headers = overrideHeaders
             )
             return ExtractResult(
                 url = overrideUrl,
@@ -106,15 +123,6 @@ object MovieBoxStreamBridge {
             if (isSeries) "⚡ Loading S${effSeason}E${effEpisode} HD Stream..."
             else "⚡ Loading Direct HD Stream..."
         )
-
-        var effectiveSubject = resolvedSubject
-        if (effectiveSubject.detailPath.isBlank()) {
-            val detailRes = MovieBoxClient.fetchDetail(effectiveSubject)
-            detailRes.onSuccess { det ->
-                MovieBoxCatalogBridge.cacheDetail(localId, det)
-                effectiveSubject = det.subject
-            }
-        }
 
         val bundle = MovieBoxClient.fetchStreamsAndSubtitles(
             subject = effectiveSubject,
@@ -134,10 +142,10 @@ object MovieBoxStreamBridge {
             ?: validStreams.first()
 
         val audioHint = audioLabelOverride?.takeIf { it.isNotBlank() } ?: when {
-            resolvedSubject.title.contains("Hindi", ignoreCase = true) ||
-                resolvedSubject.country.contains("India", ignoreCase = true) -> "Hindi"
-            resolvedSubject.country.contains("Korea", ignoreCase = true) -> "Korean"
-            resolvedSubject.country.contains("Japan", ignoreCase = true) -> "Japanese"
+            effectiveSubject.title.contains("Hindi", ignoreCase = true) ||
+                effectiveSubject.country.contains("India", ignoreCase = true) -> "Hindi"
+            effectiveSubject.country.contains("Korea", ignoreCase = true) -> "Korean"
+            effectiveSubject.country.contains("Japan", ignoreCase = true) -> "Japanese"
             else -> "Original"
         }
 

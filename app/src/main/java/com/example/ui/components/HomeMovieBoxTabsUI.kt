@@ -235,6 +235,7 @@ fun ShortTvHeroCarousel(
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF15161C))
                 .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .captureContainerOrigin()
                 .clickable { onAnimeClick(media.id) }
                 .testTag("short_tv_hero_card_${media.id}")
         ) {
@@ -627,6 +628,7 @@ fun LanguageCatalogPosterCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .captureContainerOrigin()
             .bouncyClickable(pressedScale = 0.95f) { onClick() }
             .testTag("lang_card_${anime.id}")
     ) {

@@ -173,11 +173,74 @@ object RemoteConfigManager {
     private fun fetchFirestoreGlobalConfigIfStale(context: Context, forceRefresh: Boolean = false) {
         scope.launch {
             try {
-                if (FirebaseApp.getApps(context).isEmpty()) return@launch
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val now = System.currentTimeMillis()
                 val lastFetch = prefs.getLong(PREF_LAST_FS_GLOBAL_FETCH_MS, 0L)
                 if (!forceRefresh && (now - lastFetch) < FS_GLOBAL_FETCH_INTERVAL_MS) return@launch
+
+                // Prefer unified static CDN config.json (0 Firestore reads on 30k+ DAU)
+                val staticRoot = com.example.data.config.StaticConfigClient.fetchIfStale(context, forceRefresh)
+                val staticGlobal = com.example.data.config.StaticConfigClient.getGlobalObject(staticRoot)
+                if (staticGlobal != null) {
+                    val staticUrl = staticGlobal.optString("static_config_url").takeIf { it.startsWith("https://") }
+                    if (!staticUrl.isNullOrBlank()) {
+                        com.example.data.config.StaticConfigClient.setConfiguredUrl(context, staticUrl)
+                    }
+                    val encryptedCache = AppSecurityUtil.encryptForDiskCache(staticGlobal.toString())
+                        .ifBlank { staticGlobal.toString() }
+                    prefs.edit()
+                        .putLong(PREF_LAST_FS_GLOBAL_FETCH_MS, now)
+                        .putString(PREF_CACHED_FS_GLOBAL_JSON, encryptedCache)
+                        .apply()
+
+                    if (staticGlobal.has(KEY_FEATURE_DOWNLOADER)) {
+                        _configState.value = _configState.value.copy(featureDownloaderEnabled = staticGlobal.optBoolean(KEY_FEATURE_DOWNLOADER, true))
+                    }
+                    if (staticGlobal.has(KEY_FEATURE_ANIME)) {
+                        _configState.value = _configState.value.copy(featureAnimeEnabled = staticGlobal.optBoolean(KEY_FEATURE_ANIME, true))
+                    }
+                    if (staticGlobal.has(KEY_FEATURE_WATCHLIST_SYNC)) {
+                        _configState.value = _configState.value.copy(featureWatchlistSyncEnabled = staticGlobal.optBoolean(KEY_FEATURE_WATCHLIST_SYNC, true))
+                    }
+                    if (staticGlobal.has(KEY_FEATURE_SUPPORT_BANNER)) {
+                        _configState.value = _configState.value.copy(featureSupportBannerEnabled = staticGlobal.optBoolean(KEY_FEATURE_SUPPORT_BANNER, false))
+                    }
+                    staticGlobal.optString(KEY_SUPPORT_BANNER_TEXT).takeIf { it.isNotBlank() }?.let {
+                        _configState.value = _configState.value.copy(supportBannerText = it)
+                    }
+                    staticGlobal.optString(KEY_SUPPORT_BANNER_URL).takeIf { it.isNotBlank() }?.let {
+                        _configState.value = _configState.value.copy(supportBannerUrl = it)
+                    }
+                    staticGlobal.optString(KEY_SHARE_MESSAGE).takeIf { it.isNotBlank() }?.let { AppShareConfig.shareMessageTemplate = it }
+                    staticGlobal.optString(KEY_TELEGRAM_URL).takeIf { it.isNotBlank() }?.let { AppShareConfig.telegramUrl = it }
+                    staticGlobal.optString(KEY_INSTAGRAM_URL).takeIf { it.isNotBlank() }?.let { AppShareConfig.instagramUrl = it }
+                    staticGlobal.optString(KEY_SUPPORT_URL).takeIf { it.isNotBlank() }?.let { AppShareConfig.supportUrl = it }
+
+                    applyGlobalConfigFields(
+                        context = context,
+                        maint = if (staticGlobal.has(KEY_MAINTENANCE_MODE)) staticGlobal.optBoolean(KEY_MAINTENANCE_MODE) else null,
+                        maintMsg = staticGlobal.optString(KEY_MAINTENANCE_MESSAGE).takeIf { it.isNotBlank() },
+                        forceUp = if (staticGlobal.has(KEY_FORCE_UPDATE)) staticGlobal.optBoolean(KEY_FORCE_UPDATE) else null,
+                        minVer = staticGlobal.optString(KEY_MINIMUM_APP_VERSION).takeIf { it.isNotBlank() },
+                        upUrl = staticGlobal.optString(KEY_UPDATE_URL).takeIf { it.isNotBlank() },
+                        shareUrl = staticGlobal.optString("share_url").ifBlank { staticGlobal.optString("shareUrl") }.takeIf { it.isNotBlank() },
+                        annEnabled = if (staticGlobal.has(KEY_ANNOUNCEMENT_ENABLED)) staticGlobal.optBoolean(KEY_ANNOUNCEMENT_ENABLED) else null,
+                        annTitle = staticGlobal.optString(KEY_ANNOUNCEMENT_TITLE).takeIf { it.isNotBlank() },
+                        annMsg = staticGlobal.optString(KEY_ANNOUNCEMENT_MESSAGE).takeIf { it.isNotBlank() },
+                        annId = staticGlobal.optString(KEY_ANNOUNCEMENT_ID).takeIf { it.isNotBlank() },
+                        mbMirrors = staticGlobal.optString(KEY_MB_MIRROR_HOSTS).takeIf { it.isNotBlank() },
+                        mbMobileHosts = staticGlobal.optString(KEY_MB_MOBILE_HOSTS).takeIf { it.isNotBlank() },
+                        mbReferer = staticGlobal.optString(KEY_MB_REFERER).takeIf { it.isNotBlank() },
+                        mbH5Origin = staticGlobal.optString(KEY_MB_H5_ORIGIN).takeIf { it.isNotBlank() },
+                        mbFastApi = staticGlobal.optString(KEY_MB_FASTAPI_URL).takeIf { it.isNotBlank() },
+                        mbEngineMode = staticGlobal.optString(KEY_MB_ENGINE_MODE).takeIf { it.isNotBlank() },
+                        mbMobileAppId = staticGlobal.optString(KEY_MB_MOBILE_APP_ID).takeIf { it.isNotBlank() },
+                        mbMobileSecret = staticGlobal.optString(KEY_MB_MOBILE_SECRET).takeIf { it.isNotBlank() }
+                    )
+                    return@launch
+                }
+
+                if (FirebaseApp.getApps(context).isEmpty()) return@launch
 
                 val snap = FirebaseFirestore.getInstance()
                     .collection("app_config")

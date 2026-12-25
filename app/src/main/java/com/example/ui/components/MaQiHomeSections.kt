@@ -372,6 +372,7 @@ private fun MovieBoxCleanPosterCard(
     Column(
         modifier = Modifier
             .width(112.dp)
+            .captureContainerOrigin()
             .bouncyClickable(pressedScale = 0.95f) { onClick() }
             .testTag("mb_poster_${anime.id}")
     ) {
@@ -568,6 +569,7 @@ private fun RankedPosterCard(
     Column(
         modifier = Modifier
             .width(112.dp)
+            .captureContainerOrigin()
             .bouncyClickable(pressedScale = 0.95f) { onClick() }
             .testTag("ranked_card_${rank}_${anime.id}")
     ) {

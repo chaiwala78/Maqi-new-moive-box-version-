@@ -195,8 +195,6 @@ fun DownloadOptionsBottomSheet(
                     )
                 }
 
-                extractedResult = result
-
                 if (result != null) {
                     val isDirectMp4 = result.url.lowercase().contains(".mp4") ||
                         result.url.lowercase().contains("hakunaymatata") ||
@@ -215,6 +213,7 @@ fun DownloadOptionsBottomSheet(
                     }
 
                     withContext(Dispatchers.Main) {
+                        extractedResult = result
                         playlistInfo = parsedHls
                         if (targetDub != null) {
                             selectedLanguage = targetDub.language
@@ -237,6 +236,8 @@ fun DownloadOptionsBottomSheet(
                     }
                 } else {
                     withContext(Dispatchers.Main) {
+                        extractedResult = null
+                        playlistInfo = null
                         extractionError = AppErrorFormatter.fromRawMessage(
                             "Unable to extract stream for $animeTitle",
                             "download"
@@ -341,11 +342,7 @@ fun DownloadOptionsBottomSheet(
                 }
             }
         } else {
-            val variants = playlistInfo?.videoVariants ?: listOf(
-                VideoQualityVariant(1080, 3_800_000L, "1080p", pageUrl, estimateSizeMb(1080, isMovie), null),
-                VideoQualityVariant(720, 2_200_000L, "720p", pageUrl, estimateSizeMb(720, isMovie), null),
-                VideoQualityVariant(480, 1_200_000L, "480p", pageUrl, estimateSizeMb(480, isMovie), null)
-            )
+            val variants = playlistInfo?.videoVariants.orEmpty()
             variants.forEach { v ->
                 val qLabel = if (v.height >= 2160) "4K" else "${v.height}p"
                 list.add(
@@ -380,19 +377,10 @@ fun DownloadOptionsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF101118),
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 4.dp)
-                    .width(38.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-        },
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        containerColor = com.example.ui.theme.MaQiDesign.Surface,
+        scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+        dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() },
+        shape = com.example.ui.theme.MaQiDesign.SheetShape
     ) {
         Column(
             modifier = Modifier
@@ -505,7 +493,7 @@ fun DownloadOptionsBottomSheet(
                                 }
                             },
                             shape = RoundedCornerShape(50),
-                            color = if (isSelected) themeColor else Color(0xFF191A26),
+                            color = if (isSelected) themeColor else com.example.ui.theme.MaQiDesign.Card,
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = if (isSelected) themeColor else Color.White.copy(alpha = 0.10f)
@@ -545,7 +533,7 @@ fun DownloadOptionsBottomSheet(
                         Surface(
                             onClick = { selectedLanguage = langName },
                             shape = RoundedCornerShape(50),
-                            color = if (isSelected) themeColor else Color(0xFF191A26),
+                            color = if (isSelected) themeColor else com.example.ui.theme.MaQiDesign.Card,
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = if (isSelected) themeColor else Color.White.copy(alpha = 0.10f)
@@ -627,7 +615,7 @@ fun DownloadOptionsBottomSheet(
                         Surface(
                             onClick = { selectedQualityKey = item.qualityLabel },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) themeColor else Color(0xFF191A26),
+                            color = if (isSelected) themeColor else com.example.ui.theme.MaQiDesign.Card,
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = if (isSelected) themeColor else Color.White.copy(alpha = 0.10f)
@@ -707,7 +695,7 @@ fun DownloadOptionsBottomSheet(
                         },
                         enabled = selectableEpNumbers.isNotEmpty(),
                         shape = RoundedCornerShape(50),
-                        color = if (allSelectableSelected) themeColor.copy(alpha = 0.16f) else Color(0xFF191A26),
+                        color = if (allSelectableSelected) themeColor.copy(alpha = 0.16f) else com.example.ui.theme.MaQiDesign.Card,
                         border = BorderStroke(
                             1.dp,
                             if (allSelectableSelected) themeColor.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.10f)

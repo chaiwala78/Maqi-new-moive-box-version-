@@ -22,6 +22,7 @@ import com.example.data.local.DownloadedEpisodeEntity
 import com.example.ui.components.AppErrorFormatter
 import com.example.ui.components.MaQiToaster
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +43,7 @@ class DownloadService : Service() {
         const val CHANNEL_ID = "maqi_offline_downloads"
         const val CHANNEL_NAME = "Anime Offline Downloads"
         const val NOTIFICATION_ID = 9021
+        private const val CLEANUP_NOTIFICATION_ID = 9022
 
         const val ACTION_START_DOWNLOAD = "com.example.downloader.START"
         const val ACTION_PAUSE_DOWNLOAD = "com.example.downloader.PAUSE"
@@ -71,6 +73,8 @@ class DownloadService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pauseFlags = ConcurrentHashMap<String, Boolean>()
+    @Volatile
+    private var isForegroundActive = false
     private lateinit var notificationManager: NotificationManager
 
     override fun onCreate() {
@@ -109,7 +113,7 @@ class DownloadService : Service() {
             // Service restarted by Android OS after process kill: restore persisted queue safely
             DownloadManager.restorePersistedDownloads(applicationContext)
             if (activeJobs.isEmpty() && DownloadManager.peekQueuedCount() == 0) {
-                stopSelf()
+                stopForegroundCleanly()
             }
             return START_NOT_STICKY
         }
@@ -226,12 +230,7 @@ class DownloadService : Service() {
                                 isPaused = true
                             )
                             // Demote from foreground when all jobs are paused so Android doesn't hit FGS timeout
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                stopForeground(STOP_FOREGROUND_DETACH)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                stopForeground(false)
-                            }
+                            detachForegroundSafely()
                         }
                     }
                 }
@@ -250,8 +249,7 @@ class DownloadService : Service() {
                         dispatchNextQueuedDownload()
                     } else {
                         releaseLocks()
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        stopForegroundCleanly()
                     }
                 }
             }
@@ -283,12 +281,7 @@ class DownloadService : Service() {
         }
         DownloadManager.persistQueue(applicationContext)
         releaseLocks()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_DETACH)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(false)
-        }
+        detachForegroundSafely()
         stopSelf(startId)
     }
 
@@ -298,6 +291,7 @@ class DownloadService : Service() {
      */
     @Synchronized
     private fun dispatchNextQueuedDownload() {
+        var attemptedForegroundStartAndFailed = false
         while (activeJobs.size < MAX_CONCURRENT_DOWNLOADS) {
             val next = DownloadManager.popNextQueuedItem() ?: break
             if (activeJobs[next.id]?.isActive == true) continue
@@ -314,6 +308,7 @@ class DownloadService : Service() {
                 isPaused = false
             )
             if (!fgOk) {
+                attemptedForegroundStartAndFailed = true
                 DownloadManager.updateProgress(next.id) {
                     it.copy(state = DownloadState.PAUSED, speedFormatted = "Open app to resume")
                 }
@@ -347,11 +342,16 @@ class DownloadService : Service() {
         if (activeJobs.isEmpty() && DownloadManager.peekQueuedCount() == 0) {
             val hasPaused = DownloadManager.activeDownloads.value.values.any { it.state == DownloadState.PAUSED }
             releaseLocks()
-            if (!hasPaused) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
+            if (attemptedForegroundStartAndFailed && !isForegroundActive) {
+                // startForeground already failed (e.g. background restriction); stop without re-invoking it.
                 stopSelf()
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_DETACH)
+            } else if (!hasPaused) {
+                stopForegroundCleanly()
+            } else if (isForegroundActive) {
+                detachForegroundSafely()
+            } else {
+                // Satisfy startForegroundService() contract on a transient ID without overwriting the paused notification.
+                satisfyTransientForegroundAndStop()
             }
         }
     }
@@ -373,7 +373,8 @@ class DownloadService : Service() {
     ) {
         acquireLocks()
 
-        val job = serviceScope.launch {
+        val job = serviceScope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
             DownloadManager.updateProgress(downloadId) {
                 it.copy(
                     state = DownloadState.EXTRACTING,
@@ -529,7 +530,9 @@ class DownloadService : Service() {
                     MaQiToaster.error("$errTitle: $animeTitle Ep $episodeNumber")
                 }
             } finally {
-                activeJobs.remove(downloadId)
+                if (currentJob != null) {
+                    activeJobs.remove(downloadId, currentJob)
+                }
                 // Immediately dispatch next queued episode with zero delay before stopping foreground service
                 if (activeJobs.size < MAX_CONCURRENT_DOWNLOADS && DownloadManager.peekQueuedCount() > 0) {
                     dispatchNextQueuedDownload()
@@ -537,16 +540,64 @@ class DownloadService : Service() {
                     releaseLocks()
                     val hasPaused = DownloadManager.activeDownloads.value.values.any { it.state == DownloadState.PAUSED }
                     if (!hasPaused) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        stopForeground(STOP_FOREGROUND_DETACH)
+                        stopForegroundCleanly()
+                    } else {
+                        detachForegroundSafely()
                     }
                 }
             }
         }
 
         activeJobs[downloadId] = job
+        job.start()
+    }
+
+    private fun detachForegroundSafely() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(false)
+            }
+        } catch (_: Exception) {}
+        isForegroundActive = false
+    }
+
+    private fun satisfyTransientForegroundAndStop() {
+        if (!isForegroundActive) {
+            try {
+                val cleanupNotif = NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle("MaQi Downloads")
+                    .setContentText("Syncing download queue...")
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setSilent(true)
+                    .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        CLEANUP_NOTIFICATION_ID,
+                        cleanupNotif,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(CLEANUP_NOTIFICATION_ID, cleanupNotif)
+                }
+                isForegroundActive = true
+            } catch (e: Exception) {
+                Log.w(TAG, "Transient startForeground skipped: ${e.message}")
+            }
+        }
+        try {
+            if (isForegroundActive) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        } catch (_: Exception) {}
+        isForegroundActive = false
+        stopSelf()
+    }
+
+    private fun stopForegroundCleanly() {
+        satisfyTransientForegroundAndStop()
     }
 
     private fun startForegroundWithNotification(
@@ -574,6 +625,7 @@ class DownloadService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isForegroundActive = true
             true
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed: ${e.message}")
@@ -626,23 +678,42 @@ class DownloadService : Service() {
             action = if (isPaused) ACTION_RESUME_DOWNLOAD else ACTION_PAUSE_DOWNLOAD
             putExtra(EXTRA_DOWNLOAD_ID, downloadId)
         }
-        val togglePendingIntent = PendingIntent.getService(
-            this,
-            (downloadId + "_toggle").hashCode(),
-            toggleActionIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val togglePendingIntent = if (isPaused && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                (downloadId + "_toggle").hashCode(),
+                toggleActionIntent,
+                pendingFlags
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                (downloadId + "_toggle").hashCode(),
+                toggleActionIntent,
+                pendingFlags
+            )
+        }
 
         val cancelIntent = Intent(this, DownloadService::class.java).apply {
             action = ACTION_CANCEL_DOWNLOAD
             putExtra(EXTRA_DOWNLOAD_ID, downloadId)
         }
-        val cancelPendingIntent = PendingIntent.getService(
-            this,
-            (downloadId + "_cancel").hashCode(),
-            cancelIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val cancelPendingIntent = if (isPaused && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                (downloadId + "_cancel").hashCode(),
+                cancelIntent,
+                pendingFlags
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                (downloadId + "_cancel").hashCode(),
+                cancelIntent,
+                pendingFlags
+            )
+        }
 
         val activeCount = activeJobs.size.coerceAtLeast(1)
         val queuedRemaining = DownloadManager.peekQueuedCount()

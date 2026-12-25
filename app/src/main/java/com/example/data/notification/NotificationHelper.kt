@@ -47,9 +47,9 @@ object NotificationHelper {
 
     private const val KEY_LAST_SYNCED_TOKEN_SIG = "fcm_last_synced_sig"
     private const val KEY_LAST_TOKEN_SYNC_MS = "fcm_last_sync_ms"
-    private const val TOKEN_RESYNC_INTERVAL_MS = 7L * 24 * 60 * 60 * 1000L
+    private const val TOKEN_RESYNC_INTERVAL_MS = 30L * 24 * 60 * 60 * 1000L
     private const val KEY_LAST_BROADCAST_CHECK_MS = "last_broadcast_check_ms"
-    private const val BROADCAST_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000L
+    private const val BROADCAST_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000L
 
     /**
      * Initializes and registers the notification channel on Android 8.0 (API 26) and above.
@@ -100,7 +100,7 @@ object NotificationHelper {
         // If we already have a cached token, sync it directly and avoid re-registering
         if (!cachedToken.isNullOrBlank()) {
             saveToken(context, cachedToken)
-            val alreadySubscribed = prefs.getBoolean("topics_subscribed_v1", false)
+            val alreadySubscribed = prefs.getBoolean("topics_subscribed_v2", false)
             if (alreadySubscribed) {
                 isInitialized = true
                 isInitializing = false
@@ -130,15 +130,24 @@ object NotificationHelper {
                     Log.d(TAG, "FCM Device Token initialized successfully.")
                     saveToken(context, token)
 
-                    val alreadySubscribed = prefs.getBoolean("topics_subscribed_v1", false)
+                    val alreadySubscribed = prefs.getBoolean("topics_subscribed_v2", false)
                     if (!alreadySubscribed) {
                         try {
-                            fcm.subscribeToTopic("all_users")
-                                .addOnCompleteListener { subTask ->
-                                    if (subTask.isSuccessful) {
-                                        prefs.edit().putBoolean("topics_subscribed_v1", true).apply()
+                            val topics = listOf("all_users", "releases", "announcements")
+                            var remaining = topics.size
+                            var allOk = true
+                            topics.forEach { topic ->
+                                fcm.subscribeToTopic(topic).addOnCompleteListener { subTask ->
+                                    if (!subTask.isSuccessful) allOk = false
+                                    remaining -= 1
+                                    if (remaining == 0 && allOk) {
+                                        prefs.edit()
+                                            .putBoolean("topics_subscribed_v1", true)
+                                            .putBoolean("topics_subscribed_v2", true)
+                                            .apply()
                                     }
                                 }
+                            }
                         } catch (e: Exception) {
                             Log.w(TAG, "Topic subscription skipped: ${e.message}")
                         }
@@ -174,40 +183,31 @@ object NotificationHelper {
                     return@launch
                 }
 
-                // Sync to Firestore if Firebase is active
+                // Only sync FCM token onto users/{uid} for logged-in users.
+                // Broadcasts use the free unlimited FCM topic `all_users`, eliminating the `fcm_tokens` collection write flood.
+                if (uid.isNullOrBlank()) {
+                    return@launch
+                }
+
                 val firestore = try { FirebaseFirestore.getInstance() } catch (e: Exception) { null }
-                val deviceId = com.example.data.analytics.DeviceTelemetryManager.getDeviceId(context)
-
                 if (firestore != null) {
-                    val isGuest = (authUser == null && uid.isNullOrBlank())
-                    val tokenData = hashMapOf<String, Any>(
-                        "token" to token,
-                        "deviceId" to deviceId,
-                        "isGuest" to isGuest,
-                        "platform" to "android",
-                        "appVersion" to com.example.BuildConfig.VERSION_NAME,
-                        "updatedAt" to now
-                    )
-
-                    if (!uid.isNullOrBlank()) {
-                        // Link token directly with authenticated user document
-                        tokenData["uid"] = uid
-                        try {
-                            firestore.collection("users").document(uid)
-                                .set(mapOf("fcmToken" to token, "tokenUpdatedAt" to now), SetOptions.merge())
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to update user profile token: ${e.message}")
-                        }
-                    }
-
-                    // Store in general tokens collection for broadcast messaging
-                    firestore.collection("fcm_tokens").document(token)
-                        .set(tokenData, SetOptions.merge())
+                    firestore.collection("users").document(uid)
+                        .set(
+                            mapOf(
+                                "fcmToken" to token,
+                                "tokenUpdatedAt" to now,
+                                "appVersion" to com.example.BuildConfig.VERSION_NAME
+                            ),
+                            SetOptions.merge()
+                        )
                         .addOnSuccessListener {
                             prefs.edit()
                                 .putString(KEY_LAST_SYNCED_TOKEN_SIG, currentSig)
                                 .putLong(KEY_LAST_TOKEN_SYNC_MS, now)
                                 .apply()
+                        }
+                        .addOnFailureListener { e ->
+                            Log.w(TAG, "Failed to update user profile token: ${e.message}")
                         }
                 }
             } catch (e: Exception) {

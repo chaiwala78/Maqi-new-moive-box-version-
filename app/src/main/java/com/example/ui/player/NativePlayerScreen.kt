@@ -460,7 +460,7 @@ fun NativePlayerScreen(
     val onThemeColor = LocalOnThemeColor.current
     var hasAutoSelectedHindi by remember(result.url) { mutableStateOf(false) }
 
-    val trackSelector = remember {
+    val trackSelector = remember(result.url) {
         DefaultTrackSelector(context).apply {
             setParameters(
                 buildUponParameters()
@@ -522,7 +522,7 @@ fun NativePlayerScreen(
     val audioBoostRef = remember { java.util.concurrent.atomic.AtomicInteger(audioBoostPercent) }
     audioBoostRef.set(audioBoostPercent)
 
-    val audioEnhanceProcessor = remember {
+    val audioEnhanceProcessor = remember(result.url) {
         MaQiAudioEnhanceProcessor(
             boostPercentProvider = { audioBoostRef.get() }
         )
@@ -882,6 +882,8 @@ fun NativePlayerScreen(
         com.example.util.PipManager.setVideoPlaying(activity, isPlaying)
     }
 
+    var resumeAfterLifecycle by remember(result.url) { mutableStateOf(false) }
+
     DisposableEffect(lifecycleOwner, exoPlayer, activity) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -889,14 +891,24 @@ fun NativePlayerScreen(
                     val inPip = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true) ||
                         com.example.util.PipManager.isInPipMode.value
                     if (!inPip) {
+                        if (exoPlayer.playWhenReady && errorMessage == null && exoPlayer.playbackState != Player.STATE_ENDED) {
+                            resumeAfterLifecycle = true
+                        }
                         exoPlayer.pause()
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    if (exoPlayer.playWhenReady && errorMessage == null && exoPlayer.playbackState != Player.STATE_ENDED) {
+                        resumeAfterLifecycle = true
+                    }
                     exoPlayer.pause()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (exoPlayer.playbackState != Player.STATE_ENDED) {
+                    val shouldResume = resumeAfterLifecycle &&
+                        errorMessage == null &&
+                        exoPlayer.playbackState != Player.STATE_ENDED
+                    resumeAfterLifecycle = false
+                    if (shouldResume) {
                         exoPlayer.play()
                     }
                 }
@@ -2334,9 +2346,9 @@ fun NativePlayerScreen(
                 onDismissRequest = {
                     showSettingsSheet = false
                 },
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                containerColor = Color(0xFF121217),
-                scrimColor = Color.Black.copy(alpha = 0.65f),
+                shape = com.example.ui.theme.MaQiDesign.SheetShape,
+                containerColor = com.example.ui.theme.MaQiDesign.Surface,
+                scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
                 dragHandle = {
                     Box(
                         modifier = Modifier
@@ -2885,9 +2897,10 @@ fun NativePlayerScreen(
             } else {
                 ModalBottomSheet(
                     onDismissRequest = { showEpisodesDrawer = false },
-                    containerColor = Color(0xFF141418),
-                    scrimColor = Color.Black.copy(alpha = 0.65f),
-                    dragHandle = null
+                    containerColor = com.example.ui.theme.MaQiDesign.Surface,
+                    scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+                    shape = com.example.ui.theme.MaQiDesign.SheetShape,
+                    dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() }
                 ) {
                     Column(
                         modifier = Modifier
@@ -3028,10 +3041,19 @@ fun NativePlayerScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
+                                val resumePos = currentPositionMs.takeIf { it > 0L }
+                                    ?: exoPlayer.currentPosition.coerceAtLeast(0L)
                                 errorMessage = null
                                 isBuffering = true
+                                failedStreamLinkIds.clear()
+                                selectedStreamLinkId = result.streamLinks.firstOrNull { it.url == result.url }?.id
+                                    ?: result.streamLinks.firstOrNull()?.id
+                                httpDataSourceFactory.setDefaultRequestProperties(result.headers)
                                 val retryType = result.streamLinks.firstOrNull { it.url == result.url }?.type
-                                exoPlayer.setMediaItem(buildConfiguredMediaItem(result.url, result.subtitleTracks, retryType))
+                                exoPlayer.setMediaItem(
+                                    buildConfiguredMediaItem(result.url, result.subtitleTracks, retryType),
+                                    resumePos
+                                )
                                 exoPlayer.prepare()
                                 exoPlayer.play()
                             },

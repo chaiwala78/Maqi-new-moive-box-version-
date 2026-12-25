@@ -281,7 +281,7 @@ function NotificationsPage() {
             />
             <Tag tone="primary">
               <Smartphone className="inline h-3 w-3 mr-1" />
-              {activeDeviceCount > 0 ? `${activeDeviceCount} Devices` : "FCM Live"}
+              {activeDeviceCount > 0 ? `${activeDeviceCount} Devices` : "FCM Topics"}
             </Tag>
           </div>
         }

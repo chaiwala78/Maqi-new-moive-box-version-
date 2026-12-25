@@ -101,6 +101,9 @@ object DownloadManager {
     @Volatile
     private var isQueueRestored = false
 
+    private val _queueRestored = MutableStateFlow(false)
+    val queueRestored: StateFlow<Boolean> = _queueRestored.asStateFlow()
+
     fun generateDownloadId(
         animeId: Int,
         seasonNumber: Int,
@@ -113,6 +116,30 @@ object DownloadManager {
             .trim('_')
             .ifBlank { "default" }
         val base = "${animeId}_s${seasonNumber}_e${episodeNumber}_${quality}"
+        return if (safeLang == "default") base else "${base}_${safeLang}"
+    }
+
+    /**
+     * Generates a collision-free local download directory name matching generateDownloadId()'s
+     * uniqueness (includes animeId and normalized language).
+     */
+    fun buildDownloadDirName(
+        animeId: Int,
+        animeTitle: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        quality: String,
+        language: String = "Default"
+    ): String {
+        val safeTitle = animeTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
+        val normalizedQuality = quality.trim().ifBlank { "720p" }
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val safeLang = language.trim().lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "default" }
+        val idPrefix = if (animeId > 0) "${animeId}_" else ""
+        val base = "${idPrefix}${safeTitle}_s${seasonNumber}e${episodeNumber}_${normalizedQuality}"
         return if (safeLang == "default") base else "${base}_${safeLang}"
     }
 
@@ -191,6 +218,8 @@ object DownloadManager {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to restore persisted downloads queue: ${e.message}")
+            } finally {
+                _queueRestored.value = true
             }
         }
     }
@@ -645,8 +674,14 @@ object DownloadManager {
 
         managerScope.launch {
             if (item != null) {
-                val safeTitle = item.animeTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-                val dirName = "${safeTitle}_s${item.seasonNumber}e${item.episodeNumber}_${item.quality}"
+                val dirName = buildDownloadDirName(
+                    animeId = item.animeId,
+                    animeTitle = item.animeTitle,
+                    seasonNumber = item.seasonNumber,
+                    episodeNumber = item.episodeNumber,
+                    quality = item.quality,
+                    language = item.language
+                )
                 val dir = File(appCtx.filesDir, "downloads/$dirName")
                 if (dir.exists()) {
                     dir.deleteRecursively()

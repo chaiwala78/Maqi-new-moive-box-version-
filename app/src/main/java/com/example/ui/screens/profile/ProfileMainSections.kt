@@ -49,11 +49,12 @@ import com.example.ui.theme.BorderGrey
 import com.example.ui.theme.DeepGrey
 import com.example.ui.theme.HapticStrength
 import com.example.ui.theme.AppHapticFeedback
+import com.example.ui.theme.MaQiDesign
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.hapticClickable
 
-private val SurfaceColor = DarkCardGrey
-private val CardBorderColor = BorderGrey
+private val SurfaceColor = MaQiDesign.Card
+private val CardBorderColor = MaQiDesign.Border
 
 @Composable
 fun ProfileAccountHeaderCard(
@@ -141,7 +142,7 @@ fun ProfileAccountHeaderCard(
             colors = if (profileGradientColors.size >= 2) profileGradientColors else listOf(profileGradientColors.first(), profileGradientColors.first().copy(alpha = 0.5f))
         )
         val profileTitleColor = if (isWhiteTheme) Color(0xFF09090B) else Color.White
-        val profileSubtitleColor = if (isWhiteTheme) Color(0xFF334155) else Color.White.copy(alpha = 0.85f)
+        val profileSubtitleColor = if (isWhiteTheme) Color(0xFF27272A) else Color.White.copy(alpha = 0.85f)
         val profileIconTint = if (isWhiteTheme) Color(0xFF09090B) else Color.White
         val cameraIconTint = if (isWhiteTheme) Color(0xFF09090B) else currentThemeColor
         val cameraBgColor = if (isWhiteTheme) Color(0xFFF1F5F9) else Color.White
@@ -429,7 +430,7 @@ fun ProfileContinueWatchingSection(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF16171A)),
+            colors = CardDefaults.cardColors(containerColor = MaQiDesign.Card),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
         ) {
             Row(
@@ -838,7 +839,7 @@ fun ProfileSettingsGroup(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF16171A)),
+        colors = CardDefaults.cardColors(containerColor = MaQiDesign.Card),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
     ) {
         ProfileRowWithIconAndText(

@@ -53,7 +53,8 @@ fun ReportRequestDialog(
 
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
-        shape = RoundedCornerShape(20.dp),
+        containerColor = com.example.ui.theme.MaQiDesign.Surface,
+        shape = com.example.ui.theme.MaQiDesign.DialogShape,
         title = {
             Text(
                 text = if (kind == "request") "Request Content" else "Report Broken Stream",

@@ -128,14 +128,14 @@ fun CuratedCollectionScreen(
     )
 
     Scaffold(
-        containerColor = Color(0xFF070709),
+        containerColor = com.example.ui.theme.MaQiDesign.Background,
         topBar = {
-            // Sleek Scroll-Reactive Glassmorphic App Bar
+            // Sleek Scroll-Reactive Matte App Bar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Color(0xFF070709).copy(alpha = (appBarAlpha * 0.94f).coerceIn(0f, 1f))
+                        com.example.ui.theme.MaQiDesign.Background.copy(alpha = (appBarAlpha * 0.94f).coerceIn(0f, 1f))
                     )
                     .statusBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -147,7 +147,7 @@ fun CuratedCollectionScreen(
                             .align(Alignment.BottomCenter)
                             .graphicsLayer { alpha = appBarAlpha },
                         thickness = 0.8.dp,
-                        color = themeColor.copy(alpha = 0.22f * appBarAlpha)
+                        color = com.example.ui.theme.MaQiDesign.BorderStrong.copy(alpha = appBarAlpha)
                     )
                 }
 
@@ -157,14 +157,14 @@ fun CuratedCollectionScreen(
                         .height(48.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Circular Back Button with subtle theme touch
+                    // Circular Back Button aligned with MaQiDesign
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF141419))
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                            .background(com.example.ui.theme.MaQiDesign.CardElevated)
+                            .border(0.8.dp, com.example.ui.theme.MaQiDesign.BorderStrong, CircleShape)
                             .clickable {
                                 haptic()
                                 onBackClick()
@@ -217,27 +217,10 @@ fun CuratedCollectionScreen(
                 .padding(paddingValues)
         ) {
             if (isLoading && items.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            color = themeColor,
-                            modifier = Modifier.size(42.dp),
-                            strokeWidth = 3.dp
-                        )
-                        Text(
-                            text = "Loading titles...",
-                            color = Color(0xFF9E9EA8),
-                            fontSize = 13.5.sp,
-                            fontFamily = MazzardFontFamily
-                        )
-                    }
-                }
+                com.example.ui.components.MaQiRankedListSkeleton(
+                    itemCount = 5,
+                    showHeader = true
+                )
             } else if (items.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -473,7 +456,7 @@ fun CollectionRankedCard(
         1 -> Brush.horizontalGradient(listOf(themeColor, themeColor.copy(alpha = 0.85f)))
         2 -> Brush.horizontalGradient(listOf(Color(0xFFFF6A00), Color(0xFFF97316)))
         3 -> Brush.horizontalGradient(listOf(Color(0xFFF97316), Color(0xFFFB923C)))
-        4 -> Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF3B82F6)))
+        4 -> Brush.horizontalGradient(listOf(com.example.ui.theme.MaQiDesign.CardElevated, themeColor.copy(alpha = 0.65f)))
         else -> Brush.horizontalGradient(listOf(themeColor.copy(alpha = 0.80f), themeColor.copy(alpha = 0.60f)))
     }
 
@@ -512,8 +495,8 @@ fun CollectionRankedCard(
 
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF101116)),
-        border = BorderStroke(1.dp, Color(0xFF1D1F28)),
+        colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.MaQiDesign.Card),
+        border = BorderStroke(0.8.dp, com.example.ui.theme.MaQiDesign.Border),
         modifier = modifier
             .fillMaxWidth()
             .clickable {

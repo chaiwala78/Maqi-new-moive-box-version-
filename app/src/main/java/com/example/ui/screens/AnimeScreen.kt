@@ -225,7 +225,7 @@ fun AnimeScreen(
             Column(
                 modifier = modifier
                     .fillMaxSize()
-                    .background(PureBlack)
+                    .background(com.example.ui.theme.MaQiDesign.Background)
             ) {
                 PersistentSearchBar(
                     query = "",
@@ -257,7 +257,7 @@ fun AnimeScreen(
                             state = pullRefreshState,
                             isRefreshing = isRefreshing,
                             modifier = Modifier.align(Alignment.TopCenter),
-                            containerColor = Color(0xFF1E1E24),
+                            containerColor = com.example.ui.theme.MaQiDesign.CardElevated,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -843,7 +843,7 @@ private fun AnimeFilterPillBar(
         items(tabs, key = { it.name }) { tab ->
             val isSelected = tab == selectedFilter
             val bgColor by animateColorAsState(
-                targetValue = if (isSelected) themeColor else Color(0xFF17171D),
+                targetValue = if (isSelected) themeColor else com.example.ui.theme.MaQiDesign.CardElevated,
                 animationSpec = tween(200),
                 label = "anime_pill_bg_${tab.name}"
             )
@@ -1571,7 +1571,7 @@ fun AnimeMovieGenreCardsSection(
                         },
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, cardAccentColor.copy(alpha = 0.45f)),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                    colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.MaQiDesign.Card),
                     elevation = CardDefaults.cardElevation(defaultElevation = 5.dp)
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -1723,7 +1723,7 @@ fun AnimeGridPosterCard(
             .maqiCardDepth(shape = RoundedCornerShape(12.dp), edgeStrength = 0.28f, sheenStrength = 0.10f)
             .testTag("anime_grid_card_${anime.id}"),
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF131318)),
+        colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.MaQiDesign.Card),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {

@@ -106,19 +106,10 @@ fun ContinueWatchingActionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF12131C),
-        scrimColor = Color.Black.copy(alpha = 0.68f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .width(38.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.22f))
-            )
-        },
+        containerColor = com.example.ui.theme.MaQiDesign.Surface,
+        scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+        shape = com.example.ui.theme.MaQiDesign.SheetShape,
+        dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() },
         modifier = Modifier.testTag("cw_action_sheet")
     ) {
         Column(

@@ -213,37 +213,58 @@ object AppUpdateService {
                 Log.w(TAG, "RemoteConfig fetch error (will try Firestore fallback): ${e.message}")
             }
 
-            // 2. Secondary Fallback: Firestore 'app_config/update' (throttled to 12h unless forceRefresh)
+            // 2. Secondary Fallback: Unified Static CDN config.json (0 Firestore reads), then Firestore 'app_config/update' (12h)
             if (latestCode <= currentCode && !RemoteConfigManager.isVersionLower(currentName, latestName)) {
                 try {
-                    val updatePrefs = context.getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
-                    val now = System.currentTimeMillis()
-                    val lastFsCheck = updatePrefs.getLong(KEY_LAST_FS_UPDATE_CHECK_MS, 0L)
-                    val shouldCheckFirestore = forceRefresh || (now - lastFsCheck >= FS_UPDATE_CHECK_THROTTLE_MS)
+                    val staticRoot = com.example.data.config.StaticConfigClient.fetchIfStale(context, forceRefresh)
+                    val staticUpdate = com.example.data.config.StaticConfigClient.getUpdateObject(staticRoot)
+                    if (staticUpdate != null) {
+                        val sCode = staticUpdate.optInt("latest_version_code", 0)
+                        val sName = staticUpdate.optString("latest_version_name", "")
+                        val sForce = staticUpdate.optBoolean("force_update", false)
+                        val sMin = staticUpdate.optInt("min_supported_version", 0)
+                        val sTitle = staticUpdate.optString("update_title", "")
+                        val sChangelog = staticUpdate.optString("update_changelog", "")
+                        val sUrl = staticUpdate.optString("apk_download_url").ifBlank { staticUpdate.optString("update_url") }
+                        if (sCode > 0 || sName.isNotBlank()) {
+                            if (sCode > 0) latestCode = sCode
+                            if (sName.isNotBlank()) latestName = sName
+                            force = sForce
+                            if (sMin > 0) minSupportedCode = sMin
+                            if (sTitle.isNotBlank()) title = sTitle
+                            if (sChangelog.isNotBlank()) changelog = sChangelog
+                            if (sUrl.isNotBlank()) downloadUrl = sUrl
+                        }
+                    } else {
+                        val updatePrefs = context.getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+                        val now = System.currentTimeMillis()
+                        val lastFsCheck = updatePrefs.getLong(KEY_LAST_FS_UPDATE_CHECK_MS, 0L)
+                        val shouldCheckFirestore = forceRefresh || (now - lastFsCheck >= FS_UPDATE_CHECK_THROTTLE_MS)
 
-                    if (shouldCheckFirestore && FirebaseApp.getApps(context).isNotEmpty()) {
-                        val db = FirebaseFirestore.getInstance()
-                        val doc = db.collection("app_config").document("update").get().await()
-                        updatePrefs.edit().putLong(KEY_LAST_FS_UPDATE_CHECK_MS, now).apply()
-                        if (doc.exists()) {
-                            val fsCode = doc.getLong("latest_version_code")?.toInt() ?: 0
-                            val fsName = doc.getString("latest_version_name") ?: ""
-                            val fsForce = doc.getBoolean("force_update") ?: false
-                            val fsMin = doc.getLong("min_supported_version")?.toInt() ?: 0
-                            val fsTitle = doc.getString("update_title") ?: ""
-                            val fsChangelog = doc.getString("update_changelog") ?: ""
-                            val fsUrl = doc.getString("apk_download_url")
-                                ?: doc.getString("update_url")
-                                ?: ""
+                        if (shouldCheckFirestore && FirebaseApp.getApps(context).isNotEmpty()) {
+                            val db = FirebaseFirestore.getInstance()
+                            val doc = db.collection("app_config").document("update").get().await()
+                            updatePrefs.edit().putLong(KEY_LAST_FS_UPDATE_CHECK_MS, now).apply()
+                            if (doc.exists()) {
+                                val fsCode = doc.getLong("latest_version_code")?.toInt() ?: 0
+                                val fsName = doc.getString("latest_version_name") ?: ""
+                                val fsForce = doc.getBoolean("force_update") ?: false
+                                val fsMin = doc.getLong("min_supported_version")?.toInt() ?: 0
+                                val fsTitle = doc.getString("update_title") ?: ""
+                                val fsChangelog = doc.getString("update_changelog") ?: ""
+                                val fsUrl = doc.getString("apk_download_url")
+                                    ?: doc.getString("update_url")
+                                    ?: ""
 
-                            if (fsCode > 0 || fsName.isNotBlank()) {
-                                if (fsCode > 0) latestCode = fsCode
-                                if (fsName.isNotBlank()) latestName = fsName
-                                force = fsForce
-                                if (fsMin > 0) minSupportedCode = fsMin
-                                if (fsTitle.isNotBlank()) title = fsTitle
-                                if (fsChangelog.isNotBlank()) changelog = fsChangelog
-                                if (fsUrl.isNotBlank()) downloadUrl = fsUrl
+                                if (fsCode > 0 || fsName.isNotBlank()) {
+                                    if (fsCode > 0) latestCode = fsCode
+                                    if (fsName.isNotBlank()) latestName = fsName
+                                    force = fsForce
+                                    if (fsMin > 0) minSupportedCode = fsMin
+                                    if (fsTitle.isNotBlank()) title = fsTitle
+                                    if (fsChangelog.isNotBlank()) changelog = fsChangelog
+                                    if (fsUrl.isNotBlank()) downloadUrl = fsUrl
+                                }
                             }
                         }
                     }

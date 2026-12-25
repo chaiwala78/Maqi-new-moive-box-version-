@@ -157,13 +157,13 @@ fun OttProviderScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(PureBlack)
+            .background(com.example.ui.theme.MaQiDesign.Background)
     ) {
         // App bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PureBlack)
+                .background(com.example.ui.theme.MaQiDesign.Background)
                 .statusBarsPadding()
                 .height(52.dp)
         ) {
@@ -279,7 +279,7 @@ fun OttProviderScreen(
 
             if (animeList.isEmpty()) {
                 if (isLoadingNextPage || isRefreshing) {
-                    OttProviderSkeleton()
+                    com.example.ui.components.MaQiPosterGridSkeleton(rows = 4, columns = 3)
                 } else if (errorMessage != null) {
                     GlobalErrorView(
                         title = "Failed to Load \"$platformName\"",
@@ -392,7 +392,7 @@ fun OttProviderScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(20.dp))
                                             .background(
-                                                if (isSelected) brandColor else Color(0xFF1C1C22)
+                                                if (isSelected) brandColor else com.example.ui.theme.MaQiDesign.CardElevated
                                             )
                                             .border(
                                                 width = 1.dp,

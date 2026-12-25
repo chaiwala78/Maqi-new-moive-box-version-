@@ -131,7 +131,19 @@ fun HomeScreen(
                 modifier = modifier
             )
         } else {
-            val lazyListState = rememberLazyListState()
+            val lazyListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = if (MaQiHomeScrollState.lastCategory == selectedCategory.name) MaQiHomeScrollState.firstVisibleIndex else 0,
+                initialFirstVisibleItemScrollOffset = if (MaQiHomeScrollState.lastCategory == selectedCategory.name) MaQiHomeScrollState.firstVisibleOffset else 0
+            )
+            LaunchedEffect(lazyListState, selectedCategory) {
+                snapshotFlow {
+                    lazyListState.firstVisibleItemIndex to lazyListState.firstVisibleItemScrollOffset
+                }.collect { (idx, off) ->
+                    MaQiHomeScrollState.lastCategory = selectedCategory.name
+                    MaQiHomeScrollState.firstVisibleIndex = idx
+                    MaQiHomeScrollState.firstVisibleOffset = off
+                }
+            }
             val watchlistIds = remember(watchlist) { watchlist.map { it.id }.toSet() }
 
             var previousIndex by remember { mutableIntStateOf(lazyListState.firstVisibleItemIndex) }
@@ -141,6 +153,9 @@ fun HomeScreen(
             LaunchedEffect(selectedCategory) {
                 if (lastScrolledCategory != selectedCategory.name) {
                     lastScrolledCategory = selectedCategory.name
+                    MaQiHomeScrollState.lastCategory = selectedCategory.name
+                    MaQiHomeScrollState.firstVisibleIndex = 0
+                    MaQiHomeScrollState.firstVisibleOffset = 0
                     lazyListState.scrollToItem(0)
                 }
             }
@@ -801,18 +816,7 @@ fun HomeScreen(
 
                         if (categoryFeed.isLoading && categoryFeed.items.isEmpty()) {
                             item(key = "lang_loading_${selectedCategory.name}", contentType = "loading") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(300.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = Color(0xFF00C853),
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
+                                HomeShelfShimmerBlock()
                             }
                         } else if (categoryFeed.items.isEmpty()) {
                             item(key = "lang_empty_${selectedCategory.name}", contentType = "error") {
@@ -926,18 +930,7 @@ fun HomeScreen(
 
                         if (categoryFeed.isLoading && categoryFeed.shelves.isEmpty() && categoryFeed.items.isEmpty()) {
                             item(key = "short_tv_loading", contentType = "loading") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(260.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = themeColor,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
+                                HomeShelfShimmerBlock()
                             }
                         } else {
                             categoryFeed.shelves.entries.forEach { (shelfTitle, shelfItems) ->
@@ -1215,18 +1208,7 @@ fun HomeScreen(
 
                         if (categoryFeed.isLoading && categoryFeed.shelves.isEmpty() && categoryFeed.items.isEmpty()) {
                             item(key = "cat_loading_${selectedCategory.name}", contentType = "loading") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(260.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = themeColor,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
+                                HomeShelfShimmerBlock()
                             }
                         } else if (categoryFeed.errorMessage != null && categoryFeed.shelves.isEmpty() && categoryFeed.items.isEmpty()) {
                             item(key = "cat_error_${selectedCategory.name}", contentType = "error") {
@@ -1756,3 +1738,71 @@ private fun HomeCategoryGridCard(
         )
     }
 }
+
+private object MaQiHomeScrollState {
+    var lastCategory: String = ""
+    var firstVisibleIndex: Int = 0
+    var firstVisibleOffset: Int = 0
+}
+
+@Composable
+private fun HomeShelfShimmerBlock() {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "home_tab_shimmer")
+    val shimmerAlpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.90f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(850, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+        ),
+        label = "home_tab_shimmer_alpha"
+    )
+    val baseColor = MaQiDesign.Card.copy(alpha = shimmerAlpha)
+    val elevatedColor = MaQiDesign.CardElevated.copy(alpha = shimmerAlpha)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        repeat(2) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .width(136.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(elevatedColor)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    repeat(3) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(0.68f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(baseColor)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.75f)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(elevatedColor)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

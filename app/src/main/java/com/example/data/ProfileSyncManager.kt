@@ -157,17 +157,27 @@ object ProfileSyncManager {
                         .apply()
 
                     setupListeners(context, uid)
-                    fetchProfileOnce(context, uid)
-                    FirestoreUserDataSyncManager.startUserSessionSync(context, uid, email)
+                    FirestoreUserDataSyncManager.startUserSessionSync(context, uid, email, force = false)
                     com.example.data.analytics.DeviceTelemetryManager.onUserLogin(context, uid)
                 }
             } else if (_isLoggedIn.value && _currentUserUid.value != null) {
-                val uid = _currentUserUid.value!!
-                CrashlyticsManager.setUserId(uid)
-                CrashlyticsManager.logBreadcrumb("User restored session: $uid")
-                setupListeners(context, uid)
-                fetchProfileOnce(context, uid)
-                FirestoreUserDataSyncManager.startUserSessionSync(context, uid, _currentUserEmail.value)
+                if (!isFirebaseSupported) {
+                    val uid = _currentUserUid.value!!
+                    CrashlyticsManager.setUserId(uid)
+                    CrashlyticsManager.logBreadcrumb("User restored session: $uid")
+                    setupListeners(context, uid)
+                    FirestoreUserDataSyncManager.startUserSessionSync(context, uid, _currentUserEmail.value, force = false)
+                } else {
+                    // Firebase Auth has no active session — clear stale local login flags
+                    _isLoggedIn.value = false
+                    _currentUserUid.value = null
+                    _currentUserEmail.value = null
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putBoolean("is_logged_in", false)
+                        .remove("user_uid")
+                        .remove("user_email")
+                        .apply()
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Firebase initialization fallback", e)
@@ -183,44 +193,10 @@ object ProfileSyncManager {
     }
 
     private fun setupFirestoreListener(context: Context, uid: String) {
+        // Permanent live addSnapshotListener disabled for 30k DAU Firestore Spark free-tier scaling.
+        // Profile fields are pulled one-shot during startUserSessionSync / fetchProfileOnce.
         profileListener?.remove()
-        if (!isFirebaseSupported || firestore == null) return
-
-        try {
-            profileListener = firestore?.collection("users")?.document(uid)
-                ?.addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "Listen failed.", error)
-                        return@addSnapshotListener
-                    }
-
-                    if (snapshot != null && snapshot.exists()) {
-                        val name = snapshot.getString("displayName") ?: _displayName.value
-                        val bio = snapshot.getString("bioStatus") ?: _bioStatus.value
-                        val color = snapshot.getString("avatarThemeColor") ?: _avatarColor.value
-
-                        _displayName.value = name
-                        _bioStatus.value = bio
-                        _avatarColor.value = color
-
-                        // Sync to local SharedPreferences
-                        val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        sharedPrefs.edit()
-                            .putString("user_name", name)
-                            .putString("user_bio", bio)
-                            .putString("avatar_color", color)
-                            .apply()
-
-                        // Sync activeTheme here so FirestoreUserDataSyncManager doesn't attach a duplicate listener.
-                        val remoteTheme = snapshot.getString("activeTheme")
-                        if (!remoteTheme.isNullOrBlank() && remoteTheme != com.example.ui.theme.AppThemeConfig.characterThemeState.value) {
-                            com.example.ui.theme.AppThemeConfig.updateTheme(context, remoteTheme)
-                        }
-                    }
-                }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error setting up firestore listener: ${e.message}")
-        }
+        profileListener = null
     }
 
     fun login(
@@ -282,8 +258,7 @@ object ProfileSyncManager {
                                         .apply()
 
                                     setupListeners(context, uid)
-                                    fetchProfileOnce(context, uid)
-                                    FirestoreUserDataSyncManager.startUserSessionSync(context, uid, userEmail)
+                                    FirestoreUserDataSyncManager.startUserSessionSync(context, uid, userEmail, force = true)
                                     com.example.data.analytics.DeviceTelemetryManager.onUserLogin(context, uid)
                                     onSuccess()
                                 }
@@ -652,10 +627,8 @@ object ProfileSyncManager {
                                 .putString("user_name", userName)
                                 .apply()
 
-                            saveProfile(context, userName, _bioStatus.value, _avatarColor.value, {}, {})
                             setupListeners(context, uid)
-                            fetchProfileOnce(context, uid)
-                            FirestoreUserDataSyncManager.startUserSessionSync(context, uid, userEmail)
+                            FirestoreUserDataSyncManager.startUserSessionSync(context, uid, userEmail, force = true)
                             com.example.data.analytics.DeviceTelemetryManager.onUserLogin(context, uid)
                             onSuccess()
                         } catch (firebaseError: Exception) {
@@ -676,53 +649,37 @@ object ProfileSyncManager {
         }
     }
 
-    fun fetchProfileOnce(context: Context, uid: String) {
-        if (!isFirebaseSupported) return
-        
-        // Try Firestore first
-        if (firestore != null) {
-            try {
-                firestore?.collection("users")?.document(uid)?.get()
-                    ?.addOnSuccessListener { document ->
-                        if (document != null && document.exists()) {
-                            val name = document.getString("displayName") ?: _displayName.value
-                            val bio = document.getString("bioStatus") ?: _bioStatus.value
-                            val color = document.getString("avatarThemeColor") ?: _avatarColor.value
-
-                            updateLocalStateAndPrefs(context, name, bio, color)
-                        } else {
-                            // Try RTDB if Firestore is empty
-                            fetchProfileOnceFromRtdb(context, uid)
-                        }
-                    }
-                    ?.addOnFailureListener {
-                        fetchProfileOnceFromRtdb(context, uid)
-                    }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error fetching profile document: ${e.message}")
-                fetchProfileOnceFromRtdb(context, uid)
-            }
-        } else {
-            fetchProfileOnceFromRtdb(context, uid)
-        }
+    internal fun applyRemoteProfile(
+        context: Context,
+        name: String?,
+        bio: String?,
+        color: String?
+    ) {
+        val nextName = name?.takeIf { it.isNotBlank() } ?: _displayName.value
+        val nextBio = bio ?: _bioStatus.value
+        val nextColor = color?.takeIf { it.isNotBlank() } ?: _avatarColor.value
+        updateLocalStateAndPrefs(context, nextName, nextBio, nextColor)
     }
 
-    private fun fetchProfileOnceFromRtdb(context: Context, uid: String) {
-        val db = firebaseDatabase ?: return
+    fun fetchProfileOnce(context: Context, uid: String) {
+        if (!isFirebaseSupported || firestore == null) return
         try {
-            db.goOnline()
-            db.getReference("users").child(uid).get()
-                .addOnSuccessListener { snapshot ->
-                    if (snapshot.exists()) {
-                        val name = snapshot.child("displayName").getValue(String::class.java) ?: _displayName.value
-                        val bio = snapshot.child("bioStatus").getValue(String::class.java) ?: _bioStatus.value
-                        val color = snapshot.child("avatarThemeColor").getValue(String::class.java) ?: _avatarColor.value
-
-                        updateLocalStateAndPrefs(context, name, bio, color)
+            firestore?.collection("users")?.document(uid)?.get()
+                ?.addOnSuccessListener { document ->
+                    if (document != null && document.exists()) {
+                        applyRemoteProfile(
+                            context = context,
+                            name = document.getString("displayName"),
+                            bio = document.getString("bioStatus"),
+                            color = document.getString("avatarThemeColor")
+                        )
                     }
                 }
+                ?.addOnFailureListener { e ->
+                    Log.w(TAG, "Error fetching profile document: ${e.message}")
+                }
         } catch (e: Exception) {
-            Log.e(TAG, "Error fetching RTDB once: ${e.message}")
+            Log.e(TAG, "Error fetching profile document: ${e.message}")
         }
     }
 
@@ -761,7 +718,7 @@ object ProfileSyncManager {
             .apply()
 
         val uid = _currentUserUid.value
-        if (isFirebaseSupported && uid != null) {
+        if (isFirebaseSupported && uid != null && firestore != null) {
             val userProfile = hashMapOf(
                 "displayName" to displayName,
                 "bioStatus" to bioStatus,
@@ -770,41 +727,21 @@ object ProfileSyncManager {
                 "updatedAt" to System.currentTimeMillis()
             )
 
-            // Write to Firestore
-            if (firestore != null) {
-                try {
-                    firestore?.collection("users")?.document(uid)?.set(userProfile, com.google.firebase.firestore.SetOptions.merge())
-                        ?.addOnSuccessListener {
-                            Log.d(TAG, "Profile successfully written to Firestore!")
-                        }
-                        ?.addOnFailureListener { err ->
-                            Log.e(TAG, "Error writing profile to Firestore", err)
-                        }
-                } catch (e: java.lang.Exception) {
-                    Log.e(TAG, "Firestore write error", e)
-                }
-            }
-
-            // Write to RTDB without killing global DB connection
-            val db = firebaseDatabase
-            if (db != null) {
-                try {
-                    db.goOnline()
-                    db.getReference("users").child(uid).setValue(userProfile)
-                        .addOnSuccessListener {
-                            Log.d(TAG, "Profile successfully written to RTDB!")
-                            onSuccess()
-                        }
-                        .addOnFailureListener { err ->
-                            Log.e(TAG, "Error writing profile to RTDB", err)
-                            onFailure(err.localizedMessage ?: "Saved locally, but cloud sync failed.")
-                        }
-                } catch (e: Exception) {
-                    Log.e(TAG, "RTDB write error", e)
-                    onFailure(e.localizedMessage ?: "Saved locally, but cloud sync failed.")
-                }
-            } else {
-                onSuccess()
+            // Firestore is the single source of truth (duplicate RTDB users/{uid} write removed).
+            try {
+                firestore?.collection("users")?.document(uid)
+                    ?.set(userProfile, com.google.firebase.firestore.SetOptions.merge())
+                    ?.addOnSuccessListener {
+                        Log.d(TAG, "Profile successfully written to Firestore!")
+                        onSuccess()
+                    }
+                    ?.addOnFailureListener { err ->
+                        Log.e(TAG, "Error writing profile to Firestore", err)
+                        onFailure(err.localizedMessage ?: "Saved locally, but cloud sync failed.")
+                    }
+            } catch (e: java.lang.Exception) {
+                Log.e(TAG, "Firestore write error", e)
+                onFailure(e.localizedMessage ?: "Saved locally, but cloud sync failed.")
             }
         } else {
             onSuccess()

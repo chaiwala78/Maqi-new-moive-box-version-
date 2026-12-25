@@ -40,12 +40,18 @@ object FirestoreUserDataSyncManager {
     private var continueWatchingListener: ListenerRegistration? = null
 
     // Per-title throttle map for Continue Watching cloud writes (animeId -> Pair(episodeNumber, lastWriteMs))
-    // Local Room DB saves instantaneously; Firestore syncs at most once per 90s per episode to protect free-tier quota
+    // Local Room DB saves instantaneously; Firestore syncs at most once per 10m per episode to fit Spark free tier
     private val lastContinueWatchingCloudWrite = java.util.concurrent.ConcurrentHashMap<Int, Pair<Int, Long>>()
-    private const val CONTINUE_WATCHING_CLOUD_THROTTLE_MS = 90_000L
+    // Tracks which episode was already pushed at >=90% completion so it never spams on every tick above 90%
+    private val lastCompletedCloudEpisode = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+    private const val CONTINUE_WATCHING_CLOUD_THROTTLE_MS = 10L * 60 * 1000L
     private const val USER_LOGIN_STAMP_THROTTLE_MS = 12L * 60 * 60 * 1000L
+    private const val SESSION_SYNC_THROTTLE_MS = 12L * 60 * 60 * 1000L
+    private const val SYNC_PREFS_NAME = "maqi_sync_prefs"
+    private const val KEY_LAST_SESSION_SYNC_MS = "last_session_sync_ms"
+    private const val KEY_LAST_SESSION_SYNC_UID = "last_session_sync_uid"
 
-    // Snapshot listeners write directly to AnimeDao without invoking outbound sync methods, so no shared echo flag is needed.
+    // Live snapshot listeners are intentionally disabled for 30k DAU free-tier scaling.
 
     fun init(context: Context) {
         try {
@@ -59,14 +65,24 @@ object FirestoreUserDataSyncManager {
 
     /**
      * Called when a user logs in, signs up, or opens the app with an active auth session.
+     * Auto startup syncs are throttled to once per 12h per UID; explicit login passes force = true.
      */
-    fun startUserSessionSync(context: Context, uid: String, email: String?) {
+    fun startUserSessionSync(context: Context, uid: String, email: String?, force: Boolean = false) {
         val db = firestore ?: return
         syncScope.launch {
             try {
-                Log.d(TAG, "Starting full cloud sync for user UID: $uid")
+                val syncPrefs = context.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+                val now = System.currentTimeMillis()
+                val lastSyncMs = syncPrefs.getLong(KEY_LAST_SESSION_SYNC_MS, 0L)
+                val lastSyncUid = syncPrefs.getString(KEY_LAST_SESSION_SYNC_UID, null)
+                if (!force && lastSyncUid == uid && (now - lastSyncMs) in 0 until SESSION_SYNC_THROTTLE_MS) {
+                    Log.d(TAG, "Skipping session cloud sync (cached within 12h window)")
+                    return@launch
+                }
 
-                // 1. Ensure/Update users/{uid} doc
+                Log.d(TAG, "Starting one-shot cloud sync for user UID: $uid (force=$force)")
+
+                // 1. Ensure/Update users/{uid} doc (single read also hydrates ProfileSyncManager!)
                 val userDocRef = db.collection("users").document(uid)
                 com.example.data.notification.NotificationHelper.initializeFcm(context)
                 val currentTheme = AppThemeConfig.characterThemeState.value
@@ -79,8 +95,8 @@ object FirestoreUserDataSyncManager {
                     "bioStatus" to currentBio,
                     "avatarThemeColor" to currentColor,
                     "activeTheme" to currentTheme,
-                    "lastLoginAt" to System.currentTimeMillis(),
-                    "updatedAt" to System.currentTimeMillis()
+                    "lastLoginAt" to now,
+                    "updatedAt" to now
                 )
                 if (!email.isNullOrBlank()) {
                     userMeta["email"] = email
@@ -89,9 +105,17 @@ object FirestoreUserDataSyncManager {
                 // Check if user already exists
                 val userSnapshot = userDocRef.get().await()
                 if (!userSnapshot.exists()) {
-                    userMeta["createdAt"] = System.currentTimeMillis()
+                    userMeta["createdAt"] = now
                     userDocRef.set(userMeta, SetOptions.merge()).await()
                 } else {
+                    // Hydrate ProfileSyncManager locally from this single read (zero duplicate users/{uid} read)
+                    ProfileSyncManager.applyRemoteProfile(
+                        context = context,
+                        name = userSnapshot.getString("displayName"),
+                        bio = userSnapshot.getString("bioStatus"),
+                        color = userSnapshot.getString("avatarThemeColor")
+                    )
+
                     // Pull remote user preferences if available
                     val remoteTheme = userSnapshot.getString("activeTheme")
                     if (!remoteTheme.isNullOrBlank() && remoteTheme != currentTheme) {
@@ -104,18 +128,21 @@ object FirestoreUserDataSyncManager {
                     val metaChanged = (userSnapshot.getString("displayName") != currentName) ||
                         (userSnapshot.getString("bioStatus") != currentBio) ||
                         (userSnapshot.getString("avatarThemeColor") != currentColor)
-                    if (metaChanged || (System.currentTimeMillis() - lastLogin >= USER_LOGIN_STAMP_THROTTLE_MS)) {
+                    if (metaChanged || (now - lastLogin >= USER_LOGIN_STAMP_THROTTLE_MS)) {
                         userDocRef.set(userMeta, SetOptions.merge()).await()
                     }
                 }
 
-                // Note: live users/{uid} listener (including activeTheme sync) lives in ProfileSyncManager.
-
-                // 2. Two-way Watchlist Sync
+                // 2. Two-way Watchlist Sync (one-shot, no live listener)
                 syncWatchlistTwoWay(context, uid)
 
-                // 4. Two-way Continue Watching Sync
+                // 3. Two-way Continue Watching Sync (one-shot, no live listener)
                 syncContinueWatchingTwoWay(context, uid)
+
+                syncPrefs.edit()
+                    .putLong(KEY_LAST_SESSION_SYNC_MS, now)
+                    .putString(KEY_LAST_SESSION_SYNC_UID, uid)
+                    .apply()
 
             } catch (e: Exception) {
                 Log.e(TAG, "Error in startUserSessionSync: ${e.message}", e)
@@ -158,7 +185,7 @@ object FirestoreUserDataSyncManager {
             // 1. Merge Local items -> Firestore (if not present or type/status/progress differs)
             val localItems = animeDao.getAllWatchlistOnce()
             val localMap = localItems.associateBy { it.id }
-            val batch = db.batch()
+            var batch = db.batch()
             var batchOps = 0
             for (local in localItems) {
                 val canonicalType = normalizeWatchlistType(local.id, local.type)
@@ -189,6 +216,11 @@ object FirestoreUserDataSyncManager {
                     )
                     batch.set(doc, data, SetOptions.merge())
                     batchOps++
+                    if (batchOps >= 450) {
+                        batch.commit().await()
+                        batch = db.batch()
+                        batchOps = 0
+                    }
                 }
             }
 
@@ -235,6 +267,11 @@ object FirestoreUserDataSyncManager {
                 if (rawType != finalType) {
                     batch.set(watchlistCol.document(id.toString()), mapOf("type" to finalType), SetOptions.merge())
                     batchOps++
+                    if (batchOps >= 450) {
+                        batch.commit().await()
+                        batch = db.batch()
+                        batchOps = 0
+                    }
                 }
             }
             if (batchOps > 0) {
@@ -242,7 +279,8 @@ object FirestoreUserDataSyncManager {
             }
 
             // 3. Attach Real-time Snapshot Listener for live changes from other devices
-            setupWatchlistRealtimeListener(context, uid)
+            // Live addSnapshotListener intentionally skipped for 30k DAU Firestore Spark free-tier scaling.
+            // Two-way one-shot sync runs on login and every 12h on startup.
 
         } catch (e: Exception) {
             Log.e(TAG, "Error during watchlist two-way sync: ${e.message}")
@@ -318,7 +356,7 @@ object FirestoreUserDataSyncManager {
             // 1. Merge Local items -> Firestore (last-write-wins so offline progress is never reverted!)
             val localItems = animeDao.getAllContinueWatchingOnce()
             val localMap = localItems.associateBy { it.animeId }
-            val batch = db.batch()
+            var batch = db.batch()
             var batchOps = 0
             for (local in localItems) {
                 val remoteItem = remoteMap[local.animeId.toString()]
@@ -340,6 +378,11 @@ object FirestoreUserDataSyncManager {
                     )
                     batch.set(cwCol.document(local.animeId.toString()), data, SetOptions.merge())
                     batchOps++
+                    if (batchOps >= 450) {
+                        batch.commit().await()
+                        batch = db.batch()
+                        batchOps = 0
+                    }
                 }
             }
             if (batchOps > 0) {
@@ -371,7 +414,8 @@ object FirestoreUserDataSyncManager {
             }
 
             // 3. Attach Real-time Snapshot Listener
-            setupContinueWatchingRealtimeListener(context, uid)
+            // Live addSnapshotListener intentionally skipped for 30k DAU Firestore Spark free-tier scaling.
+            // Two-way one-shot sync runs on login and every 12h on startup.
 
         } catch (e: Exception) {
             Log.e(TAG, "Error during continue watching two-way sync: ${e.message}")
@@ -507,14 +551,19 @@ object FirestoreUserDataSyncManager {
         val now = System.currentTimeMillis()
         val prev = lastContinueWatchingCloudWrite[entity.animeId]
         val isNearCompletion = entity.totalSeconds > 0 &&
-            (entity.progressSeconds.toFloat() / entity.totalSeconds.toFloat()) >= 0.92f
+            (entity.progressSeconds.toFloat() / entity.totalSeconds.toFloat()) >= 0.90f
+        val shouldWriteCompletionOnce = isNearCompletion &&
+            lastCompletedCloudEpisode[entity.animeId] != entity.episodeNumber
         val shouldWriteCloud = prev == null ||
             prev.first != entity.episodeNumber ||
-            isNearCompletion ||
+            shouldWriteCompletionOnce ||
             (now - prev.second >= CONTINUE_WATCHING_CLOUD_THROTTLE_MS)
 
         if (!shouldWriteCloud) return
         lastContinueWatchingCloudWrite[entity.animeId] = entity.episodeNumber to now
+        if (shouldWriteCompletionOnce) {
+            lastCompletedCloudEpisode[entity.animeId] = entity.episodeNumber
+        }
 
         syncScope.launch {
             try {
@@ -599,6 +648,12 @@ object FirestoreUserDataSyncManager {
         watchlistListener = null
         continueWatchingListener = null
         lastContinueWatchingCloudWrite.clear()
+        lastCompletedCloudEpisode.clear()
+        context.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_LAST_SESSION_SYNC_MS)
+            .remove(KEY_LAST_SESSION_SYNC_UID)
+            .apply()
+        syncScope.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
 
         syncScope.launch {
             try {

@@ -50,13 +50,15 @@ import com.example.ui.components.CharacterTheme
 import com.example.ui.theme.AppHapticFeedback
 import com.example.ui.theme.AppThemeConfig
 import com.example.ui.theme.HapticStrength
+import com.example.ui.theme.MaQiDesign
+import com.example.ui.theme.MaQiSheetDragHandle
 import com.example.ui.theme.NavBarMode
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.hapticClickable
 
-private val SurfaceColor = Color(0xFF16171A)
-private val CardBorderColor = Color(0xFF232427)
-private val PureBlackColor = Color(0xFF0A0A0C)
+private val SurfaceColor = MaQiDesign.Card
+private val CardBorderColor = MaQiDesign.Border
+private val PureBlackColor = MaQiDesign.Background
 private val WhiteColor = Color(0xFFFFFFFF)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -406,7 +408,7 @@ fun ProfileAppearanceSheet(
                                         checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
-                                        uncheckedTrackColor = Color(0xFF1E293B),
+                                        uncheckedTrackColor = MaQiDesign.CardElevated,
                                         uncheckedBorderColor = Color(0xFF475569)
                                     )
                                 )
@@ -522,7 +524,7 @@ fun ProfileAppearanceSheet(
                                         checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
-                                        uncheckedTrackColor = Color(0xFF1E293B),
+                                        uncheckedTrackColor = MaQiDesign.CardElevated,
                                         uncheckedBorderColor = Color(0xFF475569)
                                     )
                                 )
@@ -571,7 +573,7 @@ fun ProfileAppearanceSheet(
                                         checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
-                                        uncheckedTrackColor = Color(0xFF1E293B),
+                                        uncheckedTrackColor = MaQiDesign.CardElevated,
                                         uncheckedBorderColor = Color(0xFF475569)
                                     )
                                 )
@@ -620,7 +622,7 @@ fun ProfileAppearanceSheet(
                                         checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
-                                        uncheckedTrackColor = Color(0xFF1E293B),
+                                        uncheckedTrackColor = MaQiDesign.CardElevated,
                                         uncheckedBorderColor = Color(0xFF475569)
                                     )
                                 )
@@ -663,7 +665,7 @@ fun ProfileAppearanceSheet(
                                         checkedThumbColor = com.example.ui.theme.LocalOnThemeColor.current,
                                         checkedTrackColor = currentThemeColor,
                                         uncheckedThumbColor = Color(0xFF94A3B8),
-                                        uncheckedTrackColor = Color(0xFF1E293B),
+                                        uncheckedTrackColor = MaQiDesign.CardElevated,
                                         uncheckedBorderColor = Color(0xFF475569)
                                     )
                                 )
@@ -833,13 +835,10 @@ fun ProfileAppearanceSheet(
             if (showNavBarSheet) {
                 ModalBottomSheet(
                     onDismissRequest = { showNavBarSheet = false },
-                    containerColor = if (isAmoledBlack) Color(0xFF0F0F12) else Color(0xFF16171B),
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    dragHandle = {
-                        BottomSheetDefaults.DragHandle(
-                            color = Color(0xFF3F3F46)
-                        )
-                    }
+                    containerColor = MaQiDesign.Surface,
+                    scrimColor = MaQiDesign.Scrim,
+                    shape = MaQiDesign.SheetShape,
+                    dragHandle = { MaQiSheetDragHandle() }
                 ) {
                     Column(
                         modifier = Modifier

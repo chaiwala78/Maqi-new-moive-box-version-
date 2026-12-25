@@ -351,21 +351,23 @@ fun MyApplicationTheme(
 
     val liveColorScheme = darkColorScheme(
         primary = primaryColor,
-        secondary = currentCard,
+        secondary = MaQiDesign.Card,
         background = currentBackground,
-        surface = currentSurface,
-        surfaceVariant = currentCard,
-        surfaceContainer = if (isAmoled) Color(0xFF0D0D11) else SurfaceContainer,
-        surfaceContainerHigh = if (isAmoled) Color(0xFF14141A) else SurfaceContainerHigh,
-        surfaceContainerLow = if (isAmoled) Color(0xFF040406) else SurfaceContainerLow,
+        surface = MaQiDesign.Surface,
+        surfaceVariant = MaQiDesign.Card,
+        surfaceContainerLowest = MaQiDesign.Background,
+        surfaceContainerLow = Color(0xFF0A0A0D),
+        surfaceContainer = MaQiDesign.Surface,
+        surfaceContainerHigh = MaQiDesign.Card,
+        surfaceContainerHighest = MaQiDesign.CardElevated,
         primaryContainer = activeTabColor,
         onPrimary = onPrimaryColor,
         onBackground = PureWhite,
         onSurface = PureWhite,
         onSurfaceVariant = LightGreyText,
-        outline = BorderGrey,
-        outlineVariant = HairlineBorder,
-        error = StatusError
+        outline = MaQiDesign.BorderStrong,
+        outlineVariant = MaQiDesign.Border,
+        error = MaQiDesign.Danger
     )
 
     val isFullscreenPlayer = AppThemeConfig.isFullscreenPlayerActive.value
@@ -407,6 +409,7 @@ fun MyApplicationTheme(
     ) {
         MaterialTheme(
             colorScheme = liveColorScheme,
+            shapes = MaQiShapes,
             typography = Typography,
             content = content
         )

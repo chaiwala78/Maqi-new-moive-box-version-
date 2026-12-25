@@ -97,9 +97,10 @@ fun ShareMaQiSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF131316),
-        dragHandle = null,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        containerColor = com.example.ui.theme.MaQiDesign.Surface,
+        scrimColor = com.example.ui.theme.MaQiDesign.Scrim,
+        dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() },
+        shape = com.example.ui.theme.MaQiDesign.SheetShape
     ) {
         Column(
             modifier = Modifier
