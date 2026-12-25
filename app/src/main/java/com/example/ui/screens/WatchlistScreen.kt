@@ -1,67 +1,103 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.*
+import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.launch
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import com.example.R
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
-import com.example.ui.theme.MazzardFontFamily
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.local.AnimeEntity
-import com.example.ui.theme.DarkCardGrey
-import com.example.ui.theme.LightGreyText
-import com.example.ui.theme.PureBlack
-import com.example.ui.components.GradientGlowLinearProgressBar
+import com.example.data.moviebox.MovieBoxCatalogBridge
+import com.example.ui.components.DuplicateSafeLazyKeys
 import com.example.ui.components.MaQiAshDisintegrationBox
-import com.example.ui.components.MaQiProfileMeshBackground
+import com.example.ui.components.MaQiToaster
 import com.example.ui.components.captureContainerOrigin
-import com.example.ui.components.maqiCardDepth
-import com.example.ui.theme.pressScaleEffect
-import com.example.ui.theme.bouncyClickable
+import com.example.ui.theme.LightGreyText
+import com.example.ui.theme.LocalOnThemeColor
+import com.example.ui.theme.LocalThemeColor
+import com.example.ui.theme.MaQiDesign
+import com.example.ui.theme.MaQiSheetDragHandle
+import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.DeepGrey
-import com.example.ui.theme.BorderGrey
 import com.example.ui.theme.StarHighlight
-import com.example.ui.theme.ContrastOnBrand
-import com.example.ui.theme.TertiaryText
+import com.example.ui.theme.bouncyClickable
+import com.example.ui.theme.bouncyCombinedClickable
 import com.example.ui.theme.hapticClickable
-import com.example.ui.theme.LocalShowLabels
+import com.example.ui.theme.pressScaleEffect
 import com.example.ui.theme.rememberHapticFeedback
+import java.util.Locale
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
+private enum class WatchlistSortOption(val label: String) {
+    RECENT("Recent"),
+    TITLE("A–Z"),
+    RATING("Rating")
+}
+
+private fun resolveWatchlistCategoryTab(item: AnimeEntity): Int {
+    val t = item.type?.trim()?.lowercase() ?: ""
+    val isAnimeItem = t == "anime" ||
+        t in listOf("releasing", "finished", "not_yet_released", "cancelled", "hiatus")
+    if (isAnimeItem) return 3 // Anime
+    val isMb = MovieBoxCatalogBridge.isMovieBoxId(item.id)
+    val mbResolved = if (isMb) MovieBoxCatalogBridge.resolve(item.id) else null
+    val isMovieItem = t == "movie" ||
+        (isMb && mbResolved != null && !mbResolved.isSeries) ||
+        (!isMb && t != "tv" && t != "series" && item.id >= 10_000_000)
+    return if (isMovieItem) 1 else 2 // Movie (1) or Series (2)
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun WatchlistScreen(
     watchlist: List<AnimeEntity>,
@@ -71,251 +107,582 @@ fun WatchlistScreen(
     onStatusChange: (Int, String) -> Unit = { _, _ -> },
     onPlayCustomStream: (AnimeEntity) -> Unit,
     onExploreClick: () -> Unit = {},
+    onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val BrandRed = androidx.compose.material3.MaterialTheme.colorScheme.primary
-    val onBrandColor = com.example.ui.theme.LocalOnThemeColor.current
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("aniflux_profile_prefs", Context.MODE_PRIVATE)
+    }
+    val themeColor = LocalThemeColor.current
+    val onThemeColor = LocalOnThemeColor.current
+    val triggerHaptic = rememberHapticFeedback()
+    val coroutineScope = rememberCoroutineScope()
+
     val tabTitles = listOf(
+        "All",
         stringResource(R.string.watchlist_tab_movie),
         stringResource(R.string.watchlist_tab_series),
         stringResource(R.string.watchlist_tab_anime)
     )
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabTitles.size })
-    val coroutineScope = rememberCoroutineScope()
-    val triggerHaptic = rememberHapticFeedback()
+
+    var selectedStatusFilter by remember { mutableStateOf("PENDING") } // "PENDING" or "COMPLETED"
+    var isGridView by remember { mutableStateOf(prefs.getBoolean("watchlist_view_mode_grid", true)) }
+    var sortOption by remember { mutableStateOf(WatchlistSortOption.RECENT) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    var itemActionTarget by remember { mutableStateOf<AnimeEntity?>(null) }
     var itemToRemove by remember { mutableStateOf<AnimeEntity?>(null) }
     var disintegratingItemId by remember { mutableStateOf<Int?>(null) }
     var itemToMarkCompleted by remember { mutableStateOf<AnimeEntity?>(null) }
-    var selectedStatusFilter by remember { mutableStateOf("PENDING") } // "PENDING" or "COMPLETED"
+
+    val statusFilteredAll = remember(watchlist, selectedStatusFilter) {
+        if (selectedStatusFilter == "COMPLETED") {
+            watchlist.filter { it.status == "COMPLETED" }
+        } else {
+            watchlist.filter { it.status != "COMPLETED" }
+        }
+    }
+
+    val tabCounts = remember(statusFilteredAll) {
+        val counts = IntArray(4)
+        counts[0] = statusFilteredAll.size
+        statusFilteredAll.forEach { item ->
+            val catIdx = resolveWatchlistCategoryTab(item)
+            if (catIdx in 1..3) counts[catIdx]++
+        }
+        counts
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(PureBlack)
+            .background(MaQiDesign.Background)
     ) {
-        // Animated Multi-Point Aurora Mesh Gradient Background
-        MaQiProfileMeshBackground(primaryColor = BrandRed)
-
-        Column(
-            modifier = Modifier.fillMaxSize()
-        ) {
-        // Upper Title block with Minimalist Clean Pending / Completed Segmented Switcher
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.my_watchlist),
-                fontFamily = MazzardFontFamily,
-                color = PureWhite,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            // Ultra-clean, modern pill switch for Pending / Completed (No numbers, seamless finish)
-            Box(
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Sleek Top Header: Back (when opened from Profile) + Title + Count + Sort + Grid/List Toggle
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(DeepGrey.copy(alpha = 0.85f))
-                    .border(1.dp, BorderGrey.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
-                    .padding(3.dp)
-                    .testTag("watchlist_status_segmented_control")
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onBackClick != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaQiDesign.Card)
+                                .border(0.8.dp, MaQiDesign.Border, CircleShape)
+                                .hapticClickable {
+                                    triggerHaptic()
+                                    onBackClick()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = PureWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(2.dp))
+                    }
+                    Text(
+                        text = stringResource(R.string.my_watchlist),
+                        fontFamily = MazzardFontFamily,
+                        color = PureWhite,
+                        fontSize = if (onBackClick != null) 20.sp else 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (statusFilteredAll.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaQiDesign.CardElevated)
+                                .border(0.7.dp, MaQiDesign.Border, RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${statusFilteredAll.size}",
+                                color = LightGreyText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Sort Pill + Dropdown
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .pressScaleEffect(0.95f)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaQiDesign.Card)
+                                .border(0.8.dp, MaQiDesign.Border, RoundedCornerShape(50))
+                                .hapticClickable {
+                                    triggerHaptic()
+                                    showSortMenu = true
+                                }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapVert,
+                                contentDescription = "Sort",
+                                tint = LightGreyText,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = sortOption.label,
+                                color = PureWhite,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false },
+                            containerColor = MaQiDesign.Surface
+                        ) {
+                            WatchlistSortOption.entries.forEach { opt ->
+                                val selected = opt == sortOption
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = opt.label,
+                                                color = if (selected) PureWhite else LightGreyText,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = themeColor,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        triggerHaptic()
+                                        sortOption = opt
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Grid / List Toggle
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .pressScaleEffect(0.92f)
+                            .clip(CircleShape)
+                            .background(MaQiDesign.Card)
+                            .border(0.8.dp, MaQiDesign.Border, CircleShape)
+                            .hapticClickable {
+                                triggerHaptic()
+                                isGridView = !isGridView
+                                prefs.edit().putBoolean("watchlist_view_mode_grid", isGridView).apply()
+                            }
+                            .testTag("watchlist_view_toggle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isGridView) Icons.Default.ViewList else Icons.Filled.GridView,
+                            contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
+                            tint = PureWhite,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+
+            // 2. Unified MaQiDesign Saved / Watched Segmented Pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(MaQiDesign.Card)
+                        .border(0.8.dp, MaQiDesign.Border, RoundedCornerShape(50))
+                        .padding(3.dp)
+                        .testTag("watchlist_status_segmented_control"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Pending Segment
                     val isPending = selectedStatusFilter == "PENDING"
-                    val pendingBgColor by animateColorAsState(
-                        targetValue = if (isPending) BrandRed else Color.Transparent,
-                        animationSpec = tween(200, easing = FastOutSlowInEasing),
-                        label = "pending_bg_color"
+                    val pendingBg by animateColorAsState(
+                        targetValue = if (isPending) MaQiDesign.CardElevated else Color.Transparent,
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        label = "wl_pending_bg"
                     )
                     Box(
                         modifier = Modifier
                             .pressScaleEffect(0.95f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(pendingBgColor)
+                            .clip(RoundedCornerShape(50))
+                            .background(pendingBg)
+                            .then(
+                                if (isPending) Modifier.border(0.7.dp, MaQiDesign.BorderStrong, RoundedCornerShape(50))
+                                else Modifier
+                            )
                             .clickable {
-                                if (selectedStatusFilter != "PENDING") {
+                                if (!isPending) {
                                     triggerHaptic()
                                     selectedStatusFilter = "PENDING"
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
                             .testTag("watchlist_segment_pending"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = stringResource(R.string.watchlist_filter_pending),
-                            color = if (isPending) onBrandColor else LightGreyText,
+                            color = if (isPending) PureWhite else LightGreyText,
                             fontSize = 12.sp,
-                            fontWeight = if (isPending) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isPending) FontWeight.SemiBold else FontWeight.Medium,
                             fontFamily = MazzardFontFamily
                         )
                     }
 
-                    // Completed Segment
                     val isCompleted = selectedStatusFilter == "COMPLETED"
-                    val completedBgColor by animateColorAsState(
-                        targetValue = if (isCompleted) BrandRed else Color.Transparent,
-                        animationSpec = tween(200, easing = FastOutSlowInEasing),
-                        label = "completed_bg_color"
+                    val completedBg by animateColorAsState(
+                        targetValue = if (isCompleted) MaQiDesign.CardElevated else Color.Transparent,
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        label = "wl_completed_bg"
                     )
                     Box(
                         modifier = Modifier
                             .pressScaleEffect(0.95f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(completedBgColor)
+                            .clip(RoundedCornerShape(50))
+                            .background(completedBg)
+                            .then(
+                                if (isCompleted) Modifier.border(0.7.dp, MaQiDesign.BorderStrong, RoundedCornerShape(50))
+                                else Modifier
+                            )
                             .clickable {
-                                if (selectedStatusFilter != "COMPLETED") {
+                                if (!isCompleted) {
                                     triggerHaptic()
                                     selectedStatusFilter = "COMPLETED"
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
                             .testTag("watchlist_segment_completed"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = stringResource(R.string.watchlist_filter_completed),
-                            color = if (isCompleted) onBrandColor else LightGreyText,
+                            color = if (isCompleted) PureWhite else LightGreyText,
                             fontSize = 12.sp,
-                            fontWeight = if (isCompleted) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isCompleted) FontWeight.SemiBold else FontWeight.Medium,
                             fontFamily = MazzardFontFamily
                         )
                     }
                 }
             }
-        }
 
-        // Clean modern Tab rows (Movie, Series, Anime) with transparent container so Aurora Mesh blends seamlessly
-        TabRow(
-            selectedTabIndex = pagerState.currentPage,
-            containerColor = Color.Transparent,
-            contentColor = BrandRed,
-            indicator = { tabPositions ->
-                if (pagerState.currentPage < tabPositions.size) {
-                    Box(
-                        modifier = Modifier
-                            .tabIndicatorOffset(tabPositions[pagerState.currentPage])
-                            .height(3.dp)
-                            .padding(horizontal = 32.dp)
-                            .background(BrandRed, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+            // 3. Category Filter Chips (All • Movie • Series • Anime) with Live Counts
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                itemsIndexed(tabTitles) { index, title ->
+                    val isSelected = pagerState.currentPage == index
+                    val count = tabCounts.getOrElse(index) { 0 }
+                    val chipBg by animateColorAsState(
+                        targetValue = if (isSelected) themeColor.copy(alpha = 0.18f) else MaQiDesign.Card,
+                        animationSpec = tween(180),
+                        label = "wl_chip_bg_$index"
                     )
-                }
-            },
-            divider = { HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.8.dp) }
-        ) {
-            tabTitles.forEachIndexed { index, title ->
-                val isSelected = pagerState.currentPage == index
-                Tab(
-                    selected = isSelected,
-                    onClick = {
-                        triggerHaptic()
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(index)
-                        }
-                    },
-                    modifier = Modifier.testTag("watchlist_tab_$index")
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 14.dp),
-                        contentAlignment = Alignment.Center
+                    val chipBorder = if (isSelected) themeColor.copy(alpha = 0.65f) else MaQiDesign.Border
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .pressScaleEffect(0.95f)
+                            .clip(RoundedCornerShape(50))
+                            .background(chipBg)
+                            .border(0.8.dp, chipBorder, RoundedCornerShape(50))
+                            .clickable {
+                                triggerHaptic()
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(index)
+                                }
+                            }
+                            .padding(horizontal = 13.dp)
+                            .testTag("watchlist_tab_$index"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = title,
                             color = if (isSelected) PureWhite else LightGreyText,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 14.sp
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontFamily = MazzardFontFamily
                         )
+                        if (count > 0) {
+                            Text(
+                                text = "$count",
+                                color = if (isSelected) themeColor else LightGreyText.copy(alpha = 0.65f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Swipeable Watchlist Contents using HorizontalPager
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) { page ->
-            // Categorize strictly by Movie (0), Series (1), Anime (2)
-            val filteredList = remember(watchlist, page, selectedStatusFilter) {
-                fun resolveTabForItem(item: AnimeEntity): Int {
-                    val t = item.type?.trim()?.lowercase() ?: ""
-                    val isAnimeItem = t == "anime" ||
-                        t in listOf("releasing", "finished", "not_yet_released", "cancelled", "hiatus")
-                    if (isAnimeItem) return 2
-                    val isMb = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(item.id)
-                    val mbResolved = if (isMb) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(item.id) else null
-                    val isMovieItem = t == "movie" ||
-                        (isMb && mbResolved != null && !mbResolved.isSeries) ||
-                        (!isMb && t != "tv" && t != "series" && item.id >= 10_000_000)
-                    return if (isMovieItem) 0 else 1
+            HorizontalDivider(color = MaQiDesign.Border, thickness = 0.7.dp)
+
+            // 4. Swipeable Watchlist Content (3-Col Poster Grid default / Clean List view)
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { page ->
+                val filteredList = remember(statusFilteredAll, page, sortOption) {
+                    val base = if (page == 0) {
+                        statusFilteredAll
+                    } else {
+                        statusFilteredAll.filter { resolveWatchlistCategoryTab(it) == page }
+                    }
+                    when (sortOption) {
+                        WatchlistSortOption.RECENT -> base.sortedByDescending { it.addedAt }
+                        WatchlistSortOption.TITLE -> base.sortedBy { it.title.lowercase(Locale.ROOT) }
+                        WatchlistSortOption.RATING -> base.sortedByDescending { it.score }
+                    }
                 }
 
-                val categoryList = watchlist.filter { item ->
-                    resolveTabForItem(item) == page
-                }
+                val categoryName = if (page == 0) "Titles" else tabTitles[page]
 
-                if (selectedStatusFilter == "COMPLETED") {
-                    categoryList.filter { it.status == "COMPLETED" }
+                if (filteredList.isEmpty()) {
+                    WatchlistEmptyState(
+                        categoryName = categoryName,
+                        isCompleted = selectedStatusFilter == "COMPLETED",
+                        onExploreClick = onExploreClick
+                    )
+                } else if (isGridView) {
+                    val uniqueFiltered = DuplicateSafeLazyKeys.deduplicate(filteredList) { it.id }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("watchlist_list_$page")
+                    ) {
+                        items(uniqueFiltered, key = { it.id }) { item ->
+                            MaQiAshDisintegrationBox(
+                                isDisintegrating = disintegratingItemId == item.id,
+                                onDisintegrated = {
+                                    onRemove(item.id)
+                                    MaQiToaster.info("Removed '${item.title}' from Watchlist")
+                                    if (disintegratingItemId == item.id) {
+                                        disintegratingItemId = null
+                                    }
+                                },
+                                accentColor = themeColor,
+                                modifier = Modifier.animateItem()
+                            ) {
+                                WatchlistGridItemCard(
+                                    item = item,
+                                    themeColor = themeColor,
+                                    onClick = { onAnimeClick(item.id) },
+                                    onLongPress = {
+                                        triggerHaptic()
+                                        itemActionTarget = item
+                                    }
+                                )
+                            }
+                        }
+                    }
                 } else {
-                    categoryList.filter { it.status != "COMPLETED" }
-                }
-            }
-
-            val categoryName = tabTitles[page]
-
-            if (filteredList.isEmpty()) {
-                val isCompletedFilter = selectedStatusFilter == "COMPLETED"
-                WatchlistEmptyState(
-                    categoryName = categoryName,
-                    isCompleted = isCompletedFilter,
-                    onExploreClick = onExploreClick
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 80.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("watchlist_list_$page")
-                ) {
-                    val uniqueFiltered = com.example.ui.components.DuplicateSafeLazyKeys.deduplicate(filteredList) { it.id }
-                    items(uniqueFiltered, key = { it.id }) { item ->
-                        MaQiAshDisintegrationBox(
-                            isDisintegrating = disintegratingItemId == item.id,
-                            onDisintegrated = {
-                                onRemove(item.id)
-                                com.example.ui.components.MaQiToaster.info("Removed '${item.title}' from Watchlist")
-                                if (disintegratingItemId == item.id) {
-                                    disintegratingItemId = null
-                                }
-                            },
-                            accentColor = BrandRed,
-                            modifier = Modifier.animateItem()
-                        ) {
-                            WatchlistItemCard(
-                                item = item,
-                                onClick = { onAnimeClick(item.id) },
-                                onRemove = { itemToRemove = item },
-                                onMarkCompleted = { itemToMarkCompleted = item },
-                                onProgressChange = { onProgressChange(item.id, it) },
-                                onPlayClick = { onPlayCustomStream(item) }
-                            )
+                    val uniqueFiltered = DuplicateSafeLazyKeys.deduplicate(filteredList) { it.id }
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("watchlist_list_$page")
+                    ) {
+                        items(uniqueFiltered, key = { it.id }) { item ->
+                            MaQiAshDisintegrationBox(
+                                isDisintegrating = disintegratingItemId == item.id,
+                                onDisintegrated = {
+                                    onRemove(item.id)
+                                    MaQiToaster.info("Removed '${item.title}' from Watchlist")
+                                    if (disintegratingItemId == item.id) {
+                                        disintegratingItemId = null
+                                    }
+                                },
+                                accentColor = themeColor,
+                                modifier = Modifier.animateItem()
+                            ) {
+                                WatchlistItemCard(
+                                    item = item,
+                                    onClick = { onAnimeClick(item.id) },
+                                    onRemove = { itemToRemove = item },
+                                    onMarkCompleted = { itemToMarkCompleted = item },
+                                    onProgressChange = { onProgressChange(item.id, it) },
+                                    onPlayClick = { onPlayCustomStream(item) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    // Quick Action Bottom Sheet for Grid Card Long-Press / More Menu
+    itemActionTarget?.let { item ->
+        val isAlreadyCompleted = item.status == "COMPLETED"
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { itemActionTarget = null },
+            sheetState = sheetState,
+            containerColor = MaQiDesign.Surface,
+            shape = MaQiDesign.SheetShape,
+            scrimColor = MaQiDesign.Scrim,
+            dragHandle = { MaQiSheetDragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AsyncImage(
+                        model = item.coverImage,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 62.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaQiDesign.CardElevated)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            color = PureWhite,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MazzardFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        val meta = buildString {
+                            if (item.score > 0.0) {
+                                append("★ ${String.format(Locale.US, "%.1f", item.score)}")
+                            }
+                            val catLabel = when (resolveWatchlistCategoryTab(item)) {
+                                1 -> "Movie"
+                                3 -> "Anime"
+                                else -> "Series"
+                            }
+                            if (isNotEmpty()) append(" • ")
+                            append(catLabel)
+                        }
+                        Text(
+                            text = meta,
+                            color = LightGreyText,
+                            fontSize = 12.sp,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Play Now
+                    WatchlistSheetActionRow(
+                        icon = Icons.Default.PlayArrow,
+                        label = "Play Now",
+                        tint = themeColor,
+                        onClick = {
+                            triggerHaptic()
+                            itemActionTarget = null
+                            onPlayCustomStream(item)
+                        }
+                    )
+
+                    // Mark Completed / Move to Pending
+                    WatchlistSheetActionRow(
+                        icon = if (isAlreadyCompleted) Icons.Outlined.CheckCircle else Icons.Default.CheckCircle,
+                        label = if (isAlreadyCompleted) "Move to Saved" else "Mark Completed",
+                        tint = if (isAlreadyCompleted) PureWhite else Color(0xFF22C55E),
+                        onClick = {
+                            triggerHaptic()
+                            if (isAlreadyCompleted) {
+                                onStatusChange(item.id, "PLAN_TO_WATCH")
+                                MaQiToaster.info("Moved back to Saved")
+                            } else {
+                                onStatusChange(item.id, "COMPLETED")
+                                if (item.totalEpisodes != null && item.totalEpisodes > 0) {
+                                    onProgressChange(item.id, item.totalEpisodes)
+                                }
+                                MaQiToaster.success("Marked as Completed")
+                            }
+                            itemActionTarget = null
+                        }
+                    )
+
+                    // Remove
+                    WatchlistSheetActionRow(
+                        icon = Icons.Outlined.Delete,
+                        label = "Remove from Watchlist",
+                        tint = MaQiDesign.Danger,
+                        onClick = {
+                            triggerHaptic()
+                            val target = item
+                            itemActionTarget = null
+                            itemToRemove = target
+                        }
+                    )
+                }
+            }
+        }
     }
 
     // Modal dialog for marking item as Completed (or unmarking if already completed)
@@ -331,13 +698,13 @@ fun WatchlistScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(BrandRed.copy(alpha = 0.15f), shape = CircleShape),
+                            .background(themeColor.copy(alpha = 0.14f), shape = CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Completed",
-                            tint = BrandRed,
+                            tint = themeColor,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -345,22 +712,24 @@ fun WatchlistScreen(
                         text = if (isAlreadyCompleted) "Move Status" else "Mark Completed",
                         color = PureWhite,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
+                        fontSize = 18.sp,
+                        fontFamily = MazzardFontFamily
                     )
                 }
             },
-            containerColor = com.example.ui.theme.MaQiDesign.Surface,
-            shape = com.example.ui.theme.MaQiDesign.DialogShape,
+            containerColor = MaQiDesign.Surface,
+            shape = MaQiDesign.DialogShape,
             textContentColor = LightGreyText,
             text = {
                 Text(
                     text = if (isAlreadyCompleted) {
-                        "Move '${item.title}' to Plan to Watch?"
+                        "Move '${item.title}' back to Saved?"
                     } else {
                         "Mark '${item.title}' as completed?"
                     },
                     color = LightGreyText,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    fontFamily = MazzardFontFamily
                 )
             },
             confirmButton = {
@@ -377,8 +746,8 @@ fun WatchlistScreen(
                         }
                         itemToMarkCompleted = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = onBrandColor),
-                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = themeColor, contentColor = onThemeColor),
+                    shape = MaQiDesign.ControlShape,
                     modifier = Modifier.testTag("confirm_mark_completed_watchlist_button")
                 ) {
                     Text(if (isAlreadyCompleted) "Move" else "Complete", fontWeight = FontWeight.Bold)
@@ -404,13 +773,13 @@ fun WatchlistScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(Color(0xFFEF4444).copy(alpha = 0.15f), shape = CircleShape),
+                            .background(MaQiDesign.Danger.copy(alpha = 0.14f), shape = CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Remove",
-                            tint = Color(0xFFEF4444),
+                            tint = MaQiDesign.Danger,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -418,18 +787,20 @@ fun WatchlistScreen(
                         text = "Remove Item",
                         color = PureWhite,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
+                        fontSize = 18.sp,
+                        fontFamily = MazzardFontFamily
                     )
                 }
             },
-            containerColor = com.example.ui.theme.MaQiDesign.Surface,
-            shape = com.example.ui.theme.MaQiDesign.DialogShape,
+            containerColor = MaQiDesign.Surface,
+            shape = MaQiDesign.DialogShape,
             textContentColor = LightGreyText,
             text = {
                 Text(
                     text = "Remove '${item.title}' from watchlist?",
                     color = LightGreyText,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    fontFamily = MazzardFontFamily
                 )
             },
             confirmButton = {
@@ -439,8 +810,8 @@ fun WatchlistScreen(
                         disintegratingItemId = item.id
                         itemToRemove = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = PureWhite),
-                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaQiDesign.Danger, contentColor = PureWhite),
+                    shape = MaQiDesign.ControlShape,
                     modifier = Modifier.testTag("confirm_remove_watchlist_button")
                 ) {
                     Text(stringResource(R.string.btn_remove), fontWeight = FontWeight.Bold)
@@ -456,24 +827,225 @@ fun WatchlistScreen(
 }
 
 @Composable
+private fun WatchlistSheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScaleEffect(0.98f)
+            .clip(MaQiDesign.ControlShape)
+            .background(MaQiDesign.CardElevated)
+            .border(0.7.dp, MaQiDesign.Border, MaQiDesign.ControlShape)
+            .hapticClickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(19.dp)
+        )
+        Text(
+            text = label,
+            color = if (tint == MaQiDesign.Danger) MaQiDesign.Danger else PureWhite,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = MazzardFontFamily
+        )
+    }
+}
+
+@Composable
+private fun WatchlistGridItemCard(
+    item: AnimeEntity,
+    themeColor: Color,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    val isCompleted = item.status == "COMPLETED"
+    val isMovie = resolveWatchlistCategoryTab(item) == 1
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .captureContainerOrigin()
+            .bouncyCombinedClickable(
+                pressedScale = 0.95f,
+                onLongClick = onLongPress,
+                onClick = onClick
+            )
+            .testTag("watchlist_anime_card_${item.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaQiDesign.Card)
+                .border(0.8.dp, MaQiDesign.Border, RoundedCornerShape(10.dp))
+        ) {
+            AsyncImage(
+                model = item.coverImage,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Subtle bottom scrim for crisp badge readability
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
+                        )
+                    )
+            )
+
+            // Top-left completed check OR top-right rating
+            if (isCompleted) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC111216)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Completed",
+                        tint = Color(0xFF4ADE80),
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+
+            if (item.score > 0.0) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xB809090B))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = StarHighlight,
+                        modifier = Modifier.size(9.dp)
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f", item.score),
+                        color = PureWhite,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = MazzardFontFamily
+                    )
+                }
+            }
+
+            // Bottom-right quick menu trigger
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x8809090B))
+                    .clickable(onClick = onLongPress),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Options",
+                    tint = PureWhite.copy(alpha = 0.92f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
+            // Bottom thin progress bar for series/anime with progress
+            if (!isMovie && item.episodeProgress > 0 && item.totalEpisodes != null && item.totalEpisodes > 0) {
+                val ratio = (item.episodeProgress.toFloat() / item.totalEpisodes.toFloat()).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(ratio)
+                            .background(if (isCompleted) Color(0xFF4ADE80) else themeColor)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = item.title,
+            color = PureWhite,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = MazzardFontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        val metaText = when {
+            isCompleted -> "Completed"
+            isMovie -> "Movie"
+            item.totalEpisodes != null && item.totalEpisodes > 0 -> "Ep ${item.episodeProgress}/${item.totalEpisodes}"
+            else -> "Series"
+        }
+        Text(
+            text = metaText,
+            color = if (isCompleted) Color(0xFF4ADE80) else LightGreyText.copy(alpha = 0.78f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Normal,
+            fontFamily = MazzardFontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 fun WatchlistEmptyState(
     categoryName: String,
     isCompleted: Boolean,
     onExploreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val BrandRed = MaterialTheme.colorScheme.primary
-    val emptyTitle = if (isCompleted) "No Completed $categoryName" else "Your $categoryName Watchlist is Empty"
+    val themeColor = LocalThemeColor.current
+    val onThemeColor = LocalOnThemeColor.current
+    val emptyTitle = if (isCompleted) "No Completed $categoryName" else "No Saved $categoryName Yet"
     val emptyMessage = if (isCompleted) {
-        "Shows and movies you mark as finished will appear here."
+        "Movies and shows you finish will appear here."
     } else {
-        "Save your favorite $categoryName from Home or Search to track episodes and stream easily."
+        "Save titles from Home or Search to quickly watch and track them here."
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp, vertical = 40.dp),
+            .padding(horizontal = 32.dp, vertical = 40.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -481,77 +1053,55 @@ fun WatchlistEmptyState(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.fillMaxWidth()
         ) {
-            // High-end layered circular icon container
             Box(
                 modifier = Modifier
-                    .size(112.dp)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                BrandRed.copy(alpha = 0.22f),
-                                BrandRed.copy(alpha = 0.06f),
-                                Color.Transparent
-                            )
-                        ),
-                        shape = CircleShape
-                    ),
+                    .size(80.dp)
+                    .clip(CircleShape)
+                    .background(MaQiDesign.Card)
+                    .border(0.8.dp, MaQiDesign.BorderStrong, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    modifier = Modifier.size(76.dp),
-                    shape = CircleShape,
-                    color = DeepGrey.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, BrandRed.copy(alpha = 0.4f)),
-                    shadowElevation = 8.dp
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isCompleted) Icons.Outlined.CheckCircle else Icons.Outlined.BookmarkBorder,
-                            contentDescription = null,
-                            tint = if (isCompleted) Color(0xFF22C55E) else BrandRed,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = if (isCompleted) Icons.Outlined.CheckCircle else Icons.Outlined.BookmarkBorder,
+                    contentDescription = null,
+                    tint = if (isCompleted) Color(0xFF4ADE80) else themeColor,
+                    modifier = Modifier.size(34.dp)
+                )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = emptyTitle,
                 fontFamily = MazzardFontFamily,
                 color = PureWhite,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = emptyMessage,
                 color = LightGreyText,
                 fontSize = 13.sp,
-                lineHeight = 20.sp,
+                lineHeight = 19.sp,
+                fontFamily = MazzardFontFamily,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier.padding(horizontal = 12.dp)
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            // Modern Primary Action CTA Button
             Button(
                 onClick = onExploreClick,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = BrandRed,
-                    contentColor = com.example.ui.theme.LocalOnThemeColor.current
+                    containerColor = themeColor,
+                    contentColor = onThemeColor
                 ),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 13.dp),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+                shape = MaQiDesign.ButtonShape,
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp),
                 modifier = Modifier.testTag("watchlist_empty_explore_button")
             ) {
                 Row(
@@ -561,12 +1111,13 @@ fun WatchlistEmptyState(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                     Text(
                         text = "Explore $categoryName",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 13.5.sp,
+                        fontFamily = MazzardFontFamily
                     )
                 }
             }
@@ -584,43 +1135,33 @@ fun WatchlistItemCard(
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val BrandRed = androidx.compose.material3.MaterialTheme.colorScheme.primary
-    val onBrandColor = com.example.ui.theme.LocalOnThemeColor.current
+    val themeColor = LocalThemeColor.current
     val triggerHaptic = rememberHapticFeedback()
     val isCompleted = item.status == "COMPLETED"
-    val glassBorderBrush = remember {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.22f),
-                Color.White.copy(alpha = 0.05f),
-                Color.Black.copy(alpha = 0.35f),
-                Color.White.copy(alpha = 0.10f)
-            )
-        )
-    }
+    val isMovie = resolveWatchlistCategoryTab(item) == 1
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .captureContainerOrigin()
-            .bouncyClickable(pressedScale = 0.96f) { onClick() },
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = DeepGrey.copy(alpha = 0.65f)),
-        border = BorderStroke(1.dp, glassBorderBrush),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            .bouncyClickable(pressedScale = 0.98f) { onClick() },
+        shape = MaQiDesign.CardShape,
+        colors = CardDefaults.cardColors(containerColor = MaQiDesign.Card),
+        border = BorderStroke(0.8.dp, MaQiDesign.Border)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Live Stream Poster Action Image with Play Button Badge
+            // Crisp poster thumbnail with subtle play badge
             Box(
                 modifier = Modifier
-                    .size(width = 78.dp, height = 108.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, BorderGrey.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .size(width = 62.dp, height = 88.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaQiDesign.CardElevated)
+                    .hapticClickable(onClick = onPlayClick)
             ) {
                 AsyncImage(
                     model = item.coverImage,
@@ -628,130 +1169,90 @@ fun WatchlistItemCard(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
-
-                // High contrast stream overlay trigger
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.65f)
-                                )
-                            )
-                        )
-                        .hapticClickable(onClick = onPlayClick),
+                        .size(28.dp)
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(Color(0xB809090B))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .background(BrandRed, shape = CircleShape)
-                            .border(1.5.dp, PureWhite.copy(alpha = 0.6f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Quick Stream",
-                            tint = onBrandColor,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Quick Stream",
+                        tint = PureWhite,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
-            // Text/Metrics and local controls
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.title,
                     fontFamily = MazzardFontFamily,
                     color = PureWhite,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(5.dp))
 
-                // Stats & Metadata row
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Star rating badge
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier
-                            .background(PureBlack.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                            .border(0.5.dp, BorderGrey.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Star,
-                            contentDescription = null,
-                            tint = StarHighlight,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "${item.score}",
-                            color = TertiaryText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    if (item.score > 0.0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                tint = StarHighlight,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f", item.score),
+                                color = LightGreyText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
                     }
 
-                    // Status Badge
-                    val label = if (isCompleted) "Completed" else item.status.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
+                    val statusText = when {
+                        isCompleted -> "Completed"
+                        isMovie -> "Movie"
+                        else -> "Ep ${item.episodeProgress} / ${item.totalEpisodes ?: "?"}"
+                    }
                     Text(
-                        text = label,
-                        color = if (isCompleted) Color(0xFF22C55E) else onBrandColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(
-                                if (isCompleted) Color(0xFF22C55E).copy(alpha = 0.18f) else BrandRed,
-                                RoundedCornerShape(6.dp)
-                            )
-                            .border(
-                                0.5.dp,
-                                if (isCompleted) Color(0xFF22C55E).copy(alpha = 0.5f) else Color.Transparent,
-                                RoundedCornerShape(6.dp)
-                            )
-                            .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                        text = statusText,
+                        color = if (isCompleted) Color(0xFF4ADE80) else LightGreyText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = MazzardFontFamily
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Watch progress trackers
-                val isMbItem = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(item.id)
-                val isMovie = item.type?.equals("movie", ignoreCase = true) == true ||
-                    (!isMbItem && item.id >= 10_000_000 && item.totalEpisodes == 1)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = if (isMovie) "Feature Film" else "Episode ${item.episodeProgress} / ${item.totalEpisodes ?: "?"}",
-                        color = LightGreyText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-
-                    if (!isMovie) {
-                        // Compact plus/minus episode stepper
+                if (!isMovie) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .background(PureBlack, shape = RoundedCornerShape(8.dp))
-                                .border(1.dp, BorderGrey.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(MaQiDesign.CardElevated)
+                                .border(0.7.dp, MaQiDesign.Border, RoundedCornerShape(7.dp))
                         ) {
                             Box(
                                 modifier = Modifier
@@ -767,7 +1268,7 @@ fun WatchlistItemCard(
                                 Icon(
                                     painter = painterResource(id = R.drawable.ic_remove),
                                     contentDescription = "Decrease",
-                                    tint = if (item.episodeProgress > 0) PureWhite else LightGreyText.copy(alpha = 0.4f),
+                                    tint = if (item.episodeProgress > 0) PureWhite else LightGreyText.copy(alpha = 0.35f),
                                     modifier = Modifier.size(10.dp)
                                 )
                             }
@@ -787,77 +1288,64 @@ fun WatchlistItemCard(
                                 )
                             }
                         }
+
+                        val totalEp = item.totalEpisodes ?: 12
+                        val ratio = if (totalEp > 0) (item.episodeProgress.toFloat() / totalEp.toFloat()).coerceIn(0f, 1f) else 0f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaQiDesign.BorderStrong)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(ratio)
+                                    .background(if (isCompleted) Color(0xFF4ADE80) else themeColor, RoundedCornerShape(50))
+                            )
+                        }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Premium Progress bar with gradient glow
-                val totalEpoch = item.totalEpisodes ?: 12
-                val progress = if (totalEpoch > 0) (item.episodeProgress.toFloat() / totalEpoch.toFloat()).coerceIn(0f, 1f) else 0f
-                val progressColors = if (isCompleted) {
-                    listOf(Color(0xFF22C55E), Color(0xFF4ADE80), Color(0xFF86EFAC))
-                } else null
-                val progressGlow = if (isCompleted) Color(0x6622C55E) else null
-
-                GradientGlowLinearProgressBar(
-                    progress = progress,
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 3.5.dp,
-                    glowRadius = 3.dp,
-                    gradientColors = progressColors,
-                    glowColor = progressGlow,
-                    trackColor = Color.White.copy(alpha = 0.12f)
-                )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
-            // Action Column: Completed Checkmark + Delete
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Checkmark / Complete Action
                 IconButton(
                     onClick = {
                         triggerHaptic()
                         onMarkCompleted()
                     },
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(36.dp)
-                        .background(
-                            if (isCompleted) Color(0xFF22C55E).copy(alpha = 0.15f) else PureBlack.copy(alpha = 0.4f),
-                            shape = CircleShape
-                        )
+                        .size(34.dp)
                         .testTag("mark_completed_button_${item.id}")
                 ) {
                     Icon(
                         imageVector = if (isCompleted) Icons.Default.CheckCircle else Icons.Outlined.CheckCircle,
                         contentDescription = if (isCompleted) "Completed" else "Mark as Completed",
-                        tint = if (isCompleted) Color(0xFF22C55E) else LightGreyText.copy(alpha = 0.7f),
-                        modifier = Modifier.size(20.dp)
+                        tint = if (isCompleted) Color(0xFF4ADE80) else LightGreyText.copy(alpha = 0.7f),
+                        modifier = Modifier.size(19.dp)
                     )
                 }
 
-                // Delete / Remove Item
                 IconButton(
                     onClick = {
                         triggerHaptic()
                         onRemove()
                     },
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(36.dp)
-                        .background(PureBlack.copy(alpha = 0.4f), shape = CircleShape)
+                        .size(34.dp)
                         .testTag("delete_item_button_${item.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Remove item",
-                        tint = Color(0xFFEF4444).copy(alpha = 0.85f),
-                        modifier = Modifier.size(19.dp)
+                        tint = MaQiDesign.Danger.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -871,83 +1359,39 @@ fun WatchlistGridPoster(
     onClick: () -> Unit,
     onPlayClick: () -> Unit
 ) {
-    val BrandRed = MaterialTheme.colorScheme.primary
-    val BorderGreyColor = com.example.ui.theme.BorderGrey
-    val DeepGreyColor = com.example.ui.theme.DeepGrey
-    val ContrastOnBrandColor = com.example.ui.theme.LocalOnThemeColor.current
-
-    val glassBorderBrush = remember {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.28f),
-                Color.White.copy(alpha = 0.05f),
-                Color.Black.copy(alpha = 0.25f),
-                Color.White.copy(alpha = 0.12f)
-            )
-        )
-    }
-
-    Card(
+    val themeColor = LocalThemeColor.current
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .aspectRatio(0.68f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaQiDesign.Card)
+            .border(0.8.dp, MaQiDesign.Border, RoundedCornerShape(10.dp))
+            .hapticClickable(onClick = onClick)
             .testTag("watchlist_anime_card_${item.id}")
-            .hapticClickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = DeepGreyColor.copy(alpha = 0.55f)),
-        border = BorderStroke(1.dp, glassBorderBrush)
     ) {
+        AsyncImage(
+            model = item.coverImage,
+            contentDescription = item.title,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(8.dp))
+                .size(32.dp)
+                .align(Alignment.Center)
+                .clip(CircleShape)
+                .background(Color(0xB809090B))
+                .border(0.8.dp, themeColor.copy(alpha = 0.65f), CircleShape)
+                .hapticClickable(onClick = onPlayClick),
+            contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = item.coverImage,
-                contentDescription = item.title,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "Quick Stream",
+                tint = PureWhite,
+                modifier = Modifier.size(18.dp)
             )
-
-            // Premium Glossy Glassmorphism Reflection Overlay
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.14f),
-                                Color.White.copy(alpha = 0.02f),
-                                Color.Transparent,
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
-
-            // Play overlay trigger
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.3f))
-                    .hapticClickable(onClick = onPlayClick),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .background(BrandRed, shape = RoundedCornerShape(50))
-                        .padding(4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Quick Stream",
-                        tint = ContrastOnBrandColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
         }
     }
 }

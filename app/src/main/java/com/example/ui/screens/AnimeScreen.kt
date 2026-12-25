@@ -109,6 +109,7 @@ fun AnimeScreen(
     onScrollChanged: (Int) -> Unit = {},
     onSearchShortcut: () -> Unit = {},
     onSearchShortcutWithQuery: (String) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -118,6 +119,24 @@ fun AnimeScreen(
     val sharedPrefs = remember { context.getSharedPreferences("aniflux_profile_prefs", android.content.Context.MODE_PRIVATE) }
     val isAdultModeEnabled = sharedPrefs.getBoolean("adult_mode", false)
     val lazyListState = rememberLazyListState()
+    var handledScrollToTopTrigger by rememberSaveable { mutableIntStateOf(scrollToTopTrigger) }
+    var scrollToTopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger == handledScrollToTopTrigger) return@LaunchedEffect
+        handledScrollToTopTrigger = scrollToTopTrigger
+        if (scrollToTopJob?.isActive == true) return@LaunchedEffect
+        if (lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0) {
+            return@LaunchedEffect
+        }
+        scrollToTopJob = coroutineScope.launch {
+            try {
+                lazyListState.animateScrollToItem(0)
+            } finally {
+                scrollToTopJob = null
+            }
+        }
+    }
 
     var previousAnimeIndex by remember { mutableIntStateOf(lazyListState.firstVisibleItemIndex) }
     var previousAnimeOffset by remember { mutableIntStateOf(lazyListState.firstVisibleItemScrollOffset) }

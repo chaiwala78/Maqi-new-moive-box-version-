@@ -625,11 +625,16 @@ fun LanguageCatalogPosterCard(
         anime.genres?.filter { it.isNotBlank() }?.take(2)?.joinToString(", ").orEmpty()
     }
 
+    val onPosterPeek = LocalPosterPeekCallback.current
     Column(
         modifier = modifier
             .fillMaxWidth()
             .captureContainerOrigin()
-            .bouncyClickable(pressedScale = 0.95f) { onClick() }
+            .bouncyCombinedClickable(
+                pressedScale = 0.95f,
+                onLongClick = onPosterPeek?.let { peek -> { peek(anime) } },
+                onClick = onClick
+            )
             .testTag("lang_card_${anime.id}")
     ) {
         Box(
@@ -690,26 +695,28 @@ fun LanguageCatalogPosterCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
-        Text(
-            text = anime.displayTitle,
-            color = PureWhite,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = MazzardFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (genreLine.isNotEmpty()) {
+        if (LocalShowLabels.current) {
+            Spacer(modifier = Modifier.height(5.dp))
             Text(
-                text = genreLine,
-                color = Color(0xFF8A8E9B),
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Normal,
+                text = anime.displayTitle,
+                color = PureWhite,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 fontFamily = MazzardFontFamily,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (genreLine.isNotEmpty()) {
+                Text(
+                    text = genreLine,
+                    color = Color(0xFF8A8E9B),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    fontFamily = MazzardFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

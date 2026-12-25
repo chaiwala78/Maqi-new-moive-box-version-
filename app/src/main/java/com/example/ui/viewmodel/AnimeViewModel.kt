@@ -227,6 +227,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     private var mostTrendingPage = 0
     private var indianStarsJob: kotlinx.coroutines.Job? = null
     private var initialCacheHydrationJob: kotlinx.coroutines.Job? = null
+    private var animeCacheHydrationJob: kotlinx.coroutines.Job? = null
     @Volatile private var homeHydratedFreshFromDisk: Boolean = false
     @Volatile private var animeHydratedFreshFromDisk: Boolean = false
     @Volatile private var networkMonitorRegisteredAtMs: Long = 0L
@@ -383,34 +384,65 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingRankedGenre = MutableStateFlow(false)
     val isLoadingRankedGenre: StateFlow<Boolean> = _isLoadingRankedGenre.asStateFlow()
 
-    fun loadRankedGenreMovies(genreId: String, title: String = "", posterUrl: String = "", genreKeyword: String = "") {
+    fun loadRankedGenreMovies(
+        genreId: String,
+        title: String = "",
+        posterUrl: String = "",
+        genreKeyword: String = "",
+        isCollection: Boolean = false,
+        isAnime: Boolean = true
+    ) {
         viewModelScope.launch {
             _isLoadingRankedGenre.value = true
-            val card = MovieGenreCardDefaults.sweetLoveCards.find { it.id == genreId }
-                ?: MovieGenreCardDefaults.defaultCards.find { it.id == genreId }
+            _rankedGenreItems.value = emptyList()
+            val card = if (isCollection) null else {
+                MovieGenreCardDefaults.sweetLoveCards.find { it.id == genreId }
+                    ?: MovieGenreCardDefaults.defaultCards.find { it.id == genreId }
+            }
             _rankedGenreCard.value = card
-            _rankedGenreTitle.value = if (title.isNotBlank()) title else card?.title ?: "Ranked Titles"
+            val cleanedTitle = title.trim().removePrefix("!").trim()
+            _rankedGenreTitle.value = when {
+                cleanedTitle.isNotBlank() -> com.example.data.moviebox.MovieBoxCatalogBridge.rebrandShelfTitle(cleanedTitle).ifBlank { cleanedTitle }
+                card != null -> card.title
+                else -> if (isCollection) "Top Collection" else "Ranked Titles"
+            }
             _rankedGenrePoster.value = if (posterUrl.isNotBlank()) posterUrl else card?.posterUrl ?: ""
 
-            val searchKey = if (genreKeyword.isNotBlank()) genreKeyword else card?.genreKeyword ?: genreId
-
             try {
-                val filteredSubjects = com.example.data.moviebox.MovieBoxClient.fetchFilteredCatalog(
-                    channelId = 1006,
-                    page = 1,
-                    perPage = 30,
-                    genre = searchKey,
-                    sort = "Hottest"
-                ).getOrNull()?.first.orEmpty()
+                val resolvedSubjects = if (isCollection) {
+                    val (listTitle, subjects, _) = com.example.data.moviebox.MovieBoxClient
+                        .fetchRankingListById(
+                            rankingId = genreId,
+                            fallbackTitle = _rankedGenreTitle.value,
+                            page = 1,
+                            perPage = 30
+                        )
+                        .getOrNull() ?: Triple("", emptyList(), false)
+                    if (title.isBlank() && listTitle.isNotBlank()) {
+                        _rankedGenreTitle.value = com.example.data.moviebox.MovieBoxCatalogBridge
+                            .rebrandShelfTitle(listTitle).ifBlank { listTitle }
+                    }
+                    subjects
+                } else {
+                    val searchKey = if (genreKeyword.isNotBlank()) genreKeyword else card?.genreKeyword ?: genreId
+                    val filteredSubjects = com.example.data.moviebox.MovieBoxClient.fetchFilteredCatalog(
+                        channelId = 1006,
+                        page = 1,
+                        perPage = 30,
+                        genre = searchKey,
+                        sort = "Hottest"
+                    ).getOrNull()?.first.orEmpty()
 
-                val resolvedSubjects = filteredSubjects.ifEmpty {
-                    com.example.data.moviebox.MovieBoxClient.search(searchKey).getOrNull().orEmpty()
+                    filteredSubjects.ifEmpty {
+                        com.example.data.moviebox.MovieBoxClient.search(searchKey).getOrNull().orEmpty()
+                    }
                 }
+                val hint = if (isAnime) "Anime" else ""
                 _rankedGenreItems.value = with(com.example.data.moviebox.MovieBoxCatalogBridge) {
-                    deduplicateSubjectsByBaseTitle(resolvedSubjects).map { it.toAnime(shelfHint = "Anime") }
+                    deduplicateSubjectsByBaseTitle(resolvedSubjects).map { it.toAnime(shelfHint = hint) }
                 }
             } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error loading ranked genre titles from MovieBox for $genreId", e)
+                Loge("AnimeViewModel", "Error loading ranked titles from MovieBox for $genreId (isCollection=$isCollection)", e)
                 _rankedGenreItems.value = emptyList()
             } finally {
                 _isLoadingRankedGenre.value = false
@@ -2323,7 +2355,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAnimeCatalogData(forceRefresh: Boolean = false) {
         viewModelScope.launch {
-            initialCacheHydrationJob?.join()
+            animeCacheHydrationJob?.join()
             val hasValidCache = _trendingAnime.value.isNotEmpty() || _animeCategories.value.isNotEmpty()
             if (!hasValidCache) {
                 _isLoadingAnime.value = true
@@ -2557,23 +2589,20 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Instantly hydrates Home, Anime, and Category Hubs from persistent MovieBox GZIP disk cache
-     * in parallel on Dispatchers.IO so cold start renders full UI in ~15-30ms without spinners.
+     * in independent parallel coroutines on Dispatchers.IO so cold start renders instantly without
+     * Anime waiting for Home or vice versa. Heavy base-title dedup runs only on live network fetches.
      */
     private fun hydrateFromLocalCache(): kotlinx.coroutines.Job {
-        return viewModelScope.launch(Dispatchers.IO) {
+        val homeJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val homeDef = async { homeContentCache.loadFromDisk() }
-                val animeDef = async { homeContentCache.loadAnimeFromDisk() }
-                val hubsDef = async { homeContentCache.loadCategoryHubsFromDisk() }
-
-                val cachedHome = homeDef.await()
-                val hasForeignJunkCache = cachedHome?.homeCategories?.keys?.any {
-                    it.contains("Nollywood", ignoreCase = true) || it.contains("Bet+", ignoreCase = true)
-                } == true
-                val isMovieBoxCache = cachedHome != null && !hasForeignJunkCache && (
+                val cachedHome = homeContentCache.loadFromDisk()
+                val filteredHomeCategories = cachedHome?.homeCategories?.filterKeys { key ->
+                    !key.contains("Nollywood", ignoreCase = true) && !key.contains("Bet+", ignoreCase = true)
+                }.orEmpty()
+                val isMovieBoxCache = cachedHome != null && (
                     cachedHome.trendingHome.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
                     cachedHome.heroItems.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
-                    cachedHome.homeCategories.values.any { list -> list.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } }
+                    filteredHomeCategories.values.any { list -> list.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } }
                 )
                 if (isMovieBoxCache && cachedHome != null) {
                     with(com.example.data.moviebox.MovieBoxCatalogBridge) {
@@ -2582,12 +2611,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         registerAllFromCached(cachedHome.popularTvShows)
                         registerAllFromCached(cachedHome.heroItems)
                         registerAllFromCached(cachedHome.mostTrendingGrid)
-                        cachedHome.homeCategories.values.forEach { registerAllFromCached(it) }
+                        filteredHomeCategories.values.forEach { registerAllFromCached(it) }
                         cachedHome.tabbedMovieShelves.values.forEach { registerAllFromCached(it) }
                         cachedHome.tabbedSeriesShelves.values.forEach { registerAllFromCached(it) }
                     }
 
-                    val rebuiltSections = cachedHome.homeCategories.keys.mapIndexed { idx, title ->
+                    val rebuiltSections = filteredHomeCategories.keys.mapIndexed { idx, title ->
                         com.example.data.api.DynamicHomeSection(
                             id = "mb_cached_$idx",
                             title = title,
@@ -2600,18 +2629,16 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             show_in_tabs = true
                         )
                     }
-                    val cleanTrendingHome = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedHome.trendingHome)
-                    val cleanPopularMovies = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedHome.popularMovies)
-                    val cleanHeroHome = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedHome.heroItems)
-                    val cleanHomeCategories = cachedHome.homeCategories.mapValues { (title, list) ->
-                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            items = list,
-                            preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(title)
-                        )
+                    val cleanTrendingHome = cachedHome.trendingHome.distinctBy { it.id }
+                    val cleanPopularMovies = cachedHome.popularMovies.distinctBy { it.id }
+                    val cleanHeroHome = cachedHome.heroItems.distinctBy { it.id }
+                    val cleanHomeCategories = filteredHomeCategories.mapValues { (_, list) ->
+                        list.distinctBy { it.id }
                     }
-                    val cachedTv = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                        cachedHome.popularTvShows.ifEmpty { cleanTrendingHome.filter { !it.isMovie } }
-                    )
+                    val cachedTv = cachedHome.popularTvShows
+                        .ifEmpty { cleanTrendingHome.filter { !it.isMovie } }
+                        .distinctBy { it.id }
+
                     _trendingHome.value = cleanTrendingHome
                     _popularMovies.value = cleanPopularMovies
                     _popularTvShows.value = cachedTv
@@ -2619,6 +2646,21 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     _homeSections.value = rebuiltSections
                     if (cleanHeroHome.isNotEmpty()) {
                         _heroItems.value = cleanHeroHome
+                    }
+                    if (cachedHome.collectionShelves.isNotEmpty()) {
+                        _homeCollectionShelves.value = cachedHome.collectionShelves
+                    }
+                    if (cachedHome.rankingCharts.isNotEmpty()) {
+                        _indiaRankingCharts.value = cachedHome.rankingCharts.map { it.id to it.name }
+                    }
+                    if (cachedHome.stars.isNotEmpty()) {
+                        _indianStars.value = cachedHome.stars
+                    }
+                    if (cachedHome.mostTrendingGrid.isNotEmpty()) {
+                        _mostTrendingGridItems.value = cachedHome.mostTrendingGrid.distinctBy { it.id }
+                    }
+                    if (cachedHome.everyoneSearchTerms.isNotEmpty()) {
+                        _everyoneSearchTerms.value = cachedHome.everyoneSearchTerms
                     }
                     seedHomeInteractiveShelves(
                         feed = com.example.data.moviebox.MovieBoxHomeFeedData(
@@ -2633,44 +2675,27 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         fromCache = true
                     )
                     if (cachedHome.tabbedMovieShelves.isNotEmpty()) {
-                        _tabbedMovieShelves.value = cachedHome.tabbedMovieShelves.mapValues { (tabName, list) ->
-                            com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                                items = list,
-                                preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName)
-                            )
+                        _tabbedMovieShelves.value = cachedHome.tabbedMovieShelves.mapValues { (_, list) ->
+                            list.distinctBy { it.id }
                         }
                     }
                     if (cachedHome.tabbedSeriesShelves.isNotEmpty()) {
-                        _tabbedSeriesShelves.value = cachedHome.tabbedSeriesShelves.mapValues { (tabName, list) ->
-                            com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                                items = list,
-                                preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName)
-                            )
+                        _tabbedSeriesShelves.value = cachedHome.tabbedSeriesShelves.mapValues { (_, list) ->
+                            list.distinctBy { it.id }
                         }
-                    }
-                    if (cachedHome.collectionShelves.isNotEmpty()) {
-                        _homeCollectionShelves.value = cachedHome.collectionShelves
-                    }
-                    if (cachedHome.rankingCharts.isNotEmpty()) {
-                        _indiaRankingCharts.value = cachedHome.rankingCharts.map { it.id to it.name }
-                    }
-                    if (cachedHome.stars.isNotEmpty()) {
-                        _indianStars.value = cachedHome.stars
-                    }
-                    if (cachedHome.mostTrendingGrid.isNotEmpty()) {
-                        _mostTrendingGridItems.value = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            cachedHome.mostTrendingGrid
-                        )
-                    }
-                    if (cachedHome.everyoneSearchTerms.isNotEmpty()) {
-                        _everyoneSearchTerms.value = cachedHome.everyoneSearchTerms
                     }
                     homeHydratedFreshFromDisk = homeContentCache.isHomeCacheFresh(cachedHome)
                     _isLoadingHome.value = false
                 }
+            } catch (e: Exception) {
+                Loge("AnimeViewModel", "Error hydrating Home from local cache", e)
+            }
+        }
 
-                // Hydrate Anime Tab snapshot
-                val cachedAnime = animeDef.await()
+        // Hydrate Anime Tab snapshot independently so Anime renders instantly without waiting for Home
+        animeCacheHydrationJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cachedAnime = homeContentCache.loadAnimeFromDisk()
                 if (cachedAnime != null && (cachedAnime.trendingAnime.isNotEmpty() || cachedAnime.categories.isNotEmpty())) {
                     with(com.example.data.moviebox.MovieBoxCatalogBridge) {
                         registerAllFromCached(cachedAnime.heroItems)
@@ -2680,34 +2705,34 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         cachedAnime.tabbedRankings.values.forEach { registerAllFromCached(it) }
                         cachedAnime.categories.values.forEach { registerAllFromCached(it) }
                     }
-                    val cleanAnimeHero = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.heroItems)
-                    val cleanAnimeTrending = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.trendingAnime)
-                    val cleanAnimePopular = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.popularAnime)
-                    val cleanAnimeAll = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.allAnimation)
+                    val cleanAnimeHero = cachedAnime.heroItems.distinctBy { it.id }
+                    val cleanAnimeTrending = cachedAnime.trendingAnime.distinctBy { it.id }
+                    val cleanAnimePopular = cachedAnime.popularAnime.distinctBy { it.id }
+                    val cleanAnimeAll = cachedAnime.allAnimation.distinctBy { it.id }
                     _animeHeroItems.value = cleanAnimeHero
-                    _tabbedAnimeRankings.value = cachedAnime.tabbedRankings.mapValues { (tabName, list) ->
-                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            items = list,
-                            preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName)
-                        )
+                    _tabbedAnimeRankings.value = cachedAnime.tabbedRankings.mapValues { (_, list) ->
+                        list.distinctBy { it.id }
                     }
                     _animeCollectionShelves.value = cachedAnime.collectionShelves
                     _trendingAnime.value = cleanAnimeTrending
                     _popularAnime.value = cleanAnimePopular
                     _featuredAnime.value = cleanAnimeHero.firstOrNull() ?: cleanAnimeTrending.firstOrNull()
-                    _animeCategories.value = cachedAnime.categories.mapValues { (title, list) ->
-                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            items = list,
-                            preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(title)
-                        )
+                    _animeCategories.value = cachedAnime.categories.mapValues { (_, list) ->
+                        list.distinctBy { it.id }
                     }
                     _allAnimationAnime.value = cleanAnimeAll
                     animeHydratedFreshFromDisk = homeContentCache.isAnimeCacheFresh(cachedAnime)
                     _isLoadingAnime.value = false
                 }
+            } catch (e: Exception) {
+                Loge("AnimeViewModel", "Error hydrating Anime from local cache", e)
+            }
+        }
 
-                // Hydrate Category Hub tabs (Movie, TV, ShortTV, Indian, Hindi, Tamil, Telugu, Anime sub-tabs)
-                val cachedHubs = hubsDef.await()
+        // Hydrate Category Hub tabs in parallel (Movie, TV, ShortTV, Indian, Hindi, Tamil, Telugu, Anime sub-tabs)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cachedHubs = homeContentCache.loadCategoryHubsFromDisk()
                 if (cachedHubs.isNotEmpty()) {
                     val homeHubs = _homeCategoryFeeds.value.toMutableMap()
                     val animeHubs = _animeFilterFeeds.value.toMutableMap()
@@ -2719,33 +2744,16 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             entry.shelves.values.forEach { registerAllFromCached(it) }
                             entry.multiTabRankings.forEach { r -> r.tabs.values.forEach { registerAllFromCached(it) } }
                         }
-                        val hubPrefLang = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(key)
                         val state = com.example.data.moviebox.CategoryFeedState(
-                            heroItems = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                                items = entry.heroItems,
-                                preferredLanguage = hubPrefLang
-                            ),
-                            shelves = entry.shelves.mapValues { (sTitle, sList) ->
-                                com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                                    items = sList,
-                                    preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(sTitle) ?: hubPrefLang
-                                )
-                            },
-                            items = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                                items = entry.items,
-                                preferredLanguage = hubPrefLang
-                            ),
+                            heroItems = entry.heroItems.distinctBy { it.id },
+                            shelves = entry.shelves.mapValues { (_, sList) -> sList.distinctBy { it.id } },
+                            items = entry.items.distinctBy { it.id },
                             currentPage = entry.currentPage.coerceAtLeast(1),
                             hasMore = entry.hasMore,
                             isLoading = false,
                             officialFilterChips = entry.officialFilterChips,
                             multiTabRankings = entry.multiTabRankings.map { r ->
-                                r.title to r.tabs.mapValues { (tabName, tabList) ->
-                                    com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                                        items = tabList,
-                                        preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName) ?: hubPrefLang
-                                    )
-                                }
+                                r.title to r.tabs.mapValues { (_, tabList) -> tabList.distinctBy { it.id } }
                             },
                             customStars = entry.customStars,
                             collectionShelves = entry.collectionShelves
@@ -2766,9 +2774,11 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     if (animeHubs.isNotEmpty()) _animeFilterFeeds.value = animeHubs
                 }
             } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error hydrating from local cache", e)
+                Loge("AnimeViewModel", "Error hydrating category hubs from local cache", e)
             }
         }
+
+        return homeJob
     }
 
     private var networkConnectivityManager: ConnectivityManager? = null
@@ -4073,7 +4083,8 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         episodeTitle: String,
         progressSeconds: Int,
         totalSeconds: Int,
-        playerType: String? = null
+        playerType: String? = null,
+        seasonNumber: Int = 1
     ) {
         viewModelScope.launch {
             val isMovieBox = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(animeId)
@@ -4148,30 +4159,92 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             )
             repository.saveContinueWatching(entity)
 
-            // Automatically update watchlist when >= 90% watched:
-            // Only mark COMPLETED for movies or when the final known episode finishes; otherwise mark WATCHING.
-            if (effectiveTotal > 0 && progressSeconds >= effectiveTotal * 0.9) {
+            // Auto-track watchlist when episode/movie finishes (>= 90% or within final 90s credits):
+            // Movies and the final episode of the final season automatically move to COMPLETED.
+            val finishedCurrentItem = effectiveTotal > 0 && (
+                progressSeconds >= effectiveTotal * 0.9 ||
+                    (effectiveTotal >= 300 && effectiveTotal - progressSeconds <= 90)
+                )
+            if (finishedCurrentItem) {
                 val existingAnime = repository.getAnimeFromDatabase(animeId)
+                val safeSeason = seasonNumber.coerceAtLeast(1)
                 val isSeriesItem = when {
                     isMovieBox -> (mbDetail?.subject?.isSeries ?: mbSubject?.isSeries) == true
                     existingAnime != null -> !existingAnime.type.equals("movie", ignoreCase = true)
                     else -> effectiveTotal <= 5000
                 }
-                val knownTotalEpisodes = existingAnime?.totalEpisodes?.takeIf { it > 0 }
-                    ?: mbDetail?.seasons?.sumOf { maxOf(it.maxEpisodes, it.availableEpisodes.maxOrNull() ?: 0) }?.takeIf { it > 0 }
-                    ?: detail?.episodes?.takeIf { it > 0 }
-                    ?: 0
-                val isFinalEpisode = !isSeriesItem || (knownTotalEpisodes > 0 && episodeNumber >= knownTotalEpisodes)
+
+                // Compute season-aware progress & final-episode status for multi-season series
+                val mbSeasons = mbDetail?.seasons
+                    ?.filter { it.seasonNumber > 0 }
+                    ?.sortedBy { it.seasonNumber }
+                    .orEmpty()
+                val detailSeasons = detail?.seasons
+                    ?.filter { it.season_number > 0 && it.episode_count > 0 }
+                    ?.sortedBy { it.season_number }
+                    .orEmpty()
+
+                val totalKnownEpisodes: Int
+                val absoluteEpisodeNumber: Int
+                val isFinalEpisode: Boolean
+
+                when {
+                    !isSeriesItem -> {
+                        totalKnownEpisodes = 1
+                        absoluteEpisodeNumber = 1
+                        isFinalEpisode = true
+                    }
+                    mbSeasons.isNotEmpty() -> {
+                        val seasonEpCount: (com.example.data.moviebox.MovieBoxSeason) -> Int = { se ->
+                            maxOf(se.maxEpisodes, se.availableEpisodes.maxOrNull() ?: 0)
+                        }
+                        val sumAll = mbSeasons.sumOf(seasonEpCount)
+                        val beforeCurrent = mbSeasons.filter { it.seasonNumber < safeSeason }.sumOf(seasonEpCount)
+                        val lastSeason = mbSeasons.last()
+                        val lastSeasonMax = seasonEpCount(lastSeason)
+                        totalKnownEpisodes = sumAll
+                        absoluteEpisodeNumber = (beforeCurrent + episodeNumber).coerceAtLeast(episodeNumber)
+                        isFinalEpisode = lastSeasonMax > 0 &&
+                            safeSeason >= lastSeason.seasonNumber &&
+                            episodeNumber >= lastSeasonMax
+                    }
+                    detailSeasons.size > 1 -> {
+                        val sumAll = detailSeasons.sumOf { it.episode_count }
+                        val beforeCurrent = detailSeasons.filter { it.season_number < safeSeason }.sumOf { it.episode_count }
+                        val lastSeason = detailSeasons.last()
+                        totalKnownEpisodes = sumAll
+                        absoluteEpisodeNumber = (beforeCurrent + episodeNumber).coerceAtLeast(episodeNumber)
+                        isFinalEpisode = safeSeason >= lastSeason.season_number &&
+                            episodeNumber >= lastSeason.episode_count
+                    }
+                    else -> {
+                        val knownSingle = existingAnime?.totalEpisodes?.takeIf { it > 0 }
+                            ?: detail?.episodes?.takeIf { it > 0 }
+                            ?: detailSeasons.firstOrNull()?.episode_count?.takeIf { it > 0 }
+                            ?: 0
+                        totalKnownEpisodes = knownSingle
+                        absoluteEpisodeNumber = episodeNumber
+                        isFinalEpisode = knownSingle > 0 && episodeNumber >= knownSingle
+                    }
+                }
+
                 val targetStatus = if (isFinalEpisode) "COMPLETED" else "WATCHING"
+                val finalProgress = if (isFinalEpisode && totalKnownEpisodes > 0) {
+                    maxOf(absoluteEpisodeNumber, totalKnownEpisodes)
+                } else {
+                    absoluteEpisodeNumber
+                }
 
                 if (existingAnime != null) {
-                    if (isFinalEpisode) {
+                    val wasAlreadyCompleted = existingAnime.status == "COMPLETED"
+                    if (isFinalEpisode && !wasAlreadyCompleted) {
                         repository.updateWatchlistStatus(animeId, "COMPLETED")
-                    } else if (existingAnime.status == "PLAN_TO_WATCH") {
+                        com.example.ui.components.MaQiToaster.success("Completed '$effectiveTitle'")
+                    } else if (!isFinalEpisode && (existingAnime.status == "PLAN_TO_WATCH" || existingAnime.status == "PLANNING")) {
                         repository.updateWatchlistStatus(animeId, "WATCHING")
                     }
-                    if (existingAnime.episodeProgress < episodeNumber) {
-                        repository.updateWatchlistProgress(animeId, episodeNumber)
+                    if (existingAnime.episodeProgress < finalProgress) {
+                        repository.updateWatchlistProgress(animeId, finalProgress)
                     }
                 } else {
                     val completedType = when {
@@ -4187,11 +4260,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         bannerImage = effectiveBanner,
                         type = completedType,
                         status = targetStatus,
-                        episodeProgress = episodeNumber,
-                        totalEpisodes = if (knownTotalEpisodes > 0) knownTotalEpisodes else if (!isSeriesItem) 1 else 0,
+                        episodeProgress = finalProgress,
+                        totalEpisodes = if (totalKnownEpisodes > 0) totalKnownEpisodes else if (!isSeriesItem) 1 else 0,
                         score = 7.5
                     )
                     repository.saveToWatchlist(watchlistEntity)
+                    if (isFinalEpisode) {
+                        com.example.ui.components.MaQiToaster.success("Completed '$effectiveTitle'")
+                    }
                 }
                 checkLocalWatchlistStatus(animeId)
             }

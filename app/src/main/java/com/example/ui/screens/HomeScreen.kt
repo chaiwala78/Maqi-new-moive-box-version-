@@ -101,6 +101,7 @@ fun HomeScreen(
     onCollectionClick: (String, String) -> Unit = { _, _ -> },
     onStarClick: (com.example.data.moviebox.MovieBoxCastMember) -> Unit = { star -> onSearchShortcutWithQuery(star.name) },
     onScrollChanged: (Int) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -142,6 +143,23 @@ fun HomeScreen(
                     MaQiHomeScrollState.lastCategory = selectedCategory.name
                     MaQiHomeScrollState.firstVisibleIndex = idx
                     MaQiHomeScrollState.firstVisibleOffset = off
+                }
+            }
+            var handledScrollToTopTrigger by rememberSaveable { mutableIntStateOf(scrollToTopTrigger) }
+            var scrollToTopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            LaunchedEffect(scrollToTopTrigger) {
+                if (scrollToTopTrigger == handledScrollToTopTrigger) return@LaunchedEffect
+                handledScrollToTopTrigger = scrollToTopTrigger
+                if (scrollToTopJob?.isActive == true) return@LaunchedEffect
+                if (lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0) {
+                    return@LaunchedEffect
+                }
+                scrollToTopJob = coroutineScope.launch {
+                    try {
+                        lazyListState.animateScrollToItem(0)
+                    } finally {
+                        scrollToTopJob = null
+                    }
                 }
             }
             val watchlistIds = remember(watchlist) { watchlist.map { it.id }.toSet() }
@@ -1726,16 +1744,18 @@ private fun HomeCategoryGridCard(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(5.dp))
-        Text(
-            text = anime.displayTitle,
-            color = PureWhite,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = MazzardFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (LocalShowLabels.current) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = anime.displayTitle,
+                color = PureWhite,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = MazzardFontFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

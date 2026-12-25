@@ -922,6 +922,10 @@ object MovieBoxMobileBff {
 
         val dataObj = root.optJSONObject("data")
             ?: return@withContext Result.failure(Exception("Empty play-info/v2 data"))
+        val limited = dataObj.optBoolean("limited", false)
+        val freeNum = dataObj.optInt("freeNum", 0)
+        val freeSeconds = dataObj.optInt("freeTime", dataObj.optInt("freeSeconds", 0))
+        val hasResource = dataObj.optBoolean("hasResource", true)
         val streamsArr = dataObj.optJSONArray("streams") ?: JSONArray()
 
         val streams = mutableListOf<MovieBoxStream>()
@@ -931,7 +935,7 @@ object MovieBoxMobileBff {
             val url = s.optString("url").trim()
             if (!url.startsWith("http")) continue
             val sizeBytes = s.optString("size").toLongOrNull() ?: s.optLong("size", 0L)
-            val durationSec = s.optInt("duration", 0)
+            val durationSec = parseDurationSeconds(s)
             // Guard against MovieBox's 23s / 824,720-byte decoy update-prompt clip
             if (isDecoyStream(url, sizeBytes, durationSec)) continue
 
@@ -1017,18 +1021,188 @@ object MovieBoxMobileBff {
             }
         }
 
+        val isLimitedFlag = limited || freeSeconds > 0 || !hasResource
+        val durSummary = streams.joinToString(",") { "${it.resolutionInt}p:${it.durationSeconds}s" }
+        Log.d(TAG, "play-info/v2 S${season}E${episode} count=${streams.size} limited=$limited freeNum=$freeNum freeSec=$freeSeconds hasRes=$hasResource [$durSummary]")
+
         Result.success(
             MovieBoxStreamBundle(
-                streams = streams.sortedByDescending { it.resolutionInt },
+                streams = sortStreamsByCompleteness(streams),
                 subtitles = subtitles.distinctBy { it.url },
-                rawDebugInfo = "mobile_play_info_v2: ${streams.size} streams, ${subtitles.size} captions (S${season}E${episode})"
+                rawDebugInfo = "mobile_play_info_v2: ${streams.size} streams, ${subtitles.size} captions (S${season}E${episode}, limited=$limited, freeNum=$freeNum, freeSec=$freeSeconds, durs=$durSummary)",
+                isLimited = isLimitedFlag
             )
+        )
+    }
+
+    /**
+     * Secondary Mobile BFF mirror lookup (`/wefeed-mobile-bff/subject-api/resource/v2`) used
+     * when `play-info/v2` returns empty, limited, or suspiciously short movie streams.
+     */
+    suspend fun fetchResourceV2(
+        subjectId: String,
+        season: Int,
+        episode: Int
+    ): Result<MovieBoxStreamBundle> = withContext(Dispatchers.IO) {
+        val sid = subjectId.trim()
+        if (sid.isBlank()) return@withContext Result.failure(Exception("Missing subjectId"))
+
+        val root = executeAuthedJson(
+            "GET",
+            "/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$sid&se=$season&epFrom=$episode&epTo=$episode&page=1&perPage=20&pagerMode=2"
+        ) ?: return@withContext Result.failure(Exception("Mobile resource/v2 failed"))
+
+        val dataObj = root.optJSONObject("data") ?: root
+        val arrays = listOfNotNull(
+            dataObj.optJSONArray("streams"),
+            dataObj.optJSONArray("downloads"),
+            dataObj.optJSONArray("list"),
+            dataObj.optJSONArray("items"),
+            dataObj.optJSONArray("resources")
+        )
+
+        val streams = mutableListOf<MovieBoxStream>()
+        for (arr in arrays) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                val url = s.optString("url")
+                    .ifBlank { s.optString("playUrl") }
+                    .ifBlank { s.optString("downloadUrl") }
+                    .trim()
+                if (!url.startsWith("http")) continue
+                val sizeBytes = s.optString("size").toLongOrNull() ?: s.optLong("size", 0L)
+                val durationSec = parseDurationSeconds(s)
+                if (isDecoyStream(url, sizeBytes, durationSec)) continue
+
+                val rawRes = s.optString("resolutions")
+                    .ifBlank { s.optString("resolution") }
+                    .ifBlank { s.optString("quality") }
+                val resInt = rawRes.split(",")
+                    .mapNotNull { it.trim().filter(Char::isDigit).toIntOrNull() }
+                    .maxOrNull()
+                    ?: s.optInt("resolution", 0).takeIf { it > 0 }
+                    ?: when {
+                        url.contains("2160") || url.contains("4k", ignoreCase = true) -> 2160
+                        url.contains("1080") -> 1080
+                        url.contains("720") -> 720
+                        url.contains("480") -> 480
+                        url.contains("360") -> 360
+                        else -> 720
+                    }
+                val qualityLabel = if (resInt >= 2160) "4K (2160p)" else "${resInt}p"
+                val rawFormat = s.optString("format").uppercase()
+                val format = when {
+                    rawFormat.contains("DASH") || url.contains(".mpd", ignoreCase = true) -> "DASH"
+                    rawFormat.contains("HLS") || url.contains(".m3u8", ignoreCase = true) -> "HLS"
+                    rawFormat.isNotBlank() -> rawFormat
+                    else -> "MP4"
+                }
+                val signCookie = s.optString("signCookie")
+                    .replace("\r", "")
+                    .replace("\n", "")
+                    .trim()
+                val headers = buildMap {
+                    put("Referer", "https://netfilm.world/")
+                    put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36")
+                    if (signCookie.isNotBlank()) put("Cookie", signCookie)
+                }
+                val streamId = s.optString("id").trim()
+                streams.add(
+                    MovieBoxStream(
+                        id = "mobres:$i:${streamId.ifBlank { qualityLabel }}",
+                        url = url,
+                        quality = qualityLabel,
+                        resolutionInt = resInt,
+                        format = format,
+                        sizeBytes = sizeBytes,
+                        durationSeconds = durationSec,
+                        codec = s.optString("codecName").ifBlank { s.optString("codec") }.trim(),
+                        sourceTag = "Mirror HD",
+                        headers = headers
+                    )
+                )
+            }
+        }
+
+        if (streams.isEmpty()) {
+            return@withContext Result.failure(Exception("No valid resource/v2 streams"))
+        }
+
+        val durSummary = streams.joinToString(",") { "${it.resolutionInt}p:${it.durationSeconds}s" }
+        Log.d(TAG, "resource/v2 S${season}E${episode} count=${streams.size} [$durSummary]")
+
+        Result.success(
+            MovieBoxStreamBundle(
+                streams = sortStreamsByCompleteness(streams),
+                rawDebugInfo = "mobile_resource_v2: ${streams.size} streams (S${season}E${episode}, durs=$durSummary)"
+            )
+        )
+    }
+
+    internal fun parseDurationSeconds(obj: JSONObject): Int {
+        val keys = listOf("duration", "durationSeconds", "length", "seconds")
+        for (k in keys) {
+            if (obj.isNull(k)) continue
+            val intVal = obj.optInt(k, 0)
+            if (intVal > 0) return intVal
+            val strVal = obj.optString(k, "").trim().toDoubleOrNull()?.toInt() ?: 0
+            if (strVal > 0) return strVal
+        }
+        return 0
+    }
+
+    internal fun isSuspiciouslyShortMovieStream(
+        isSeries: Boolean,
+        streamDurationSec: Int,
+        expectedDurationSec: Int,
+        streamSizeBytes: Long
+    ): Boolean {
+        if (isSeries) return false
+        if (expectedDurationSec in 1 until 2400) return false
+        if (expectedDurationSec >= 2400) {
+            val minExpected = (expectedDurationSec * 0.50).toInt().coerceAtLeast(1500)
+            if (streamDurationSec in 1 until minExpected) return true
+            if (streamDurationSec == 0 && streamSizeBytes in 1L..200_000_000L) return true
+            return false
+        }
+        // Unknown movie runtime: flag 31s..20m streams (e.g., 15:02 previews/samples)
+        if (streamDurationSec in 31..1200) return true
+        return streamDurationSec == 0 && streamSizeBytes in 1L..120_000_000L
+    }
+
+    internal fun sortStreamsByCompleteness(streams: List<MovieBoxStream>): List<MovieBoxStream> {
+        if (streams.size <= 1) return streams
+        val maxKnownDur = streams.maxOfOrNull { it.durationSeconds } ?: 0
+        val minFullDur = if (maxKnownDur >= 1800) (maxKnownDur * 0.70).toInt() else 0
+        return streams.sortedWith(
+            compareBy<MovieBoxStream> { stream ->
+                if (minFullDur <= 0) {
+                    0
+                } else {
+                    when {
+                        stream.durationSeconds >= minFullDur -> 0
+                        stream.durationSeconds == 0 && stream.sizeBytes >= 250_000_000L -> 1
+                        stream.durationSeconds == 0 -> 2
+                        else -> 3
+                    }
+                }
+            }
+                .thenByDescending { it.resolutionInt }
+                .thenByDescending { it.sizeBytes }
+                .thenBy {
+                    when (it.format) {
+                        "MP4" -> 0
+                        "HLS" -> 1
+                        else -> 2
+                    }
+                }
         )
     }
 
     internal fun isDecoyStream(url: String, sizeBytes: Long, durationSeconds: Int): Boolean {
         val lower = url.lowercase()
         if (lower.contains("macdn.aoneroom.com/other/")) return true
+        if (lower.contains("b164fbfb4347792950bdfbfb563d39d9")) return true
         return sizeBytes == 824720L || (sizeBytes in 700_000L..950_000L && durationSeconds in 15..30)
     }
 

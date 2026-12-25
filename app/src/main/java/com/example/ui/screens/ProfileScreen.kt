@@ -53,6 +53,7 @@ fun ProfileScreen(
     onBack: () -> Unit = {},
     onDeleteContinueWatching: (Int) -> Unit = {},
     onClearContinueWatching: () -> Unit = {},
+    onOpenWatchlist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -253,7 +254,10 @@ fun ProfileScreen(
                     onToggleHaptic = { newHaptic ->
                         hapticFeedbackEnabled = newHaptic
                     },
-                    triggerHaptic = triggerHaptic
+                    triggerHaptic = triggerHaptic,
+                    watchlistCount = watchlist.size,
+                    watchlistCompletedCount = watchlist.count { it.status == "COMPLETED" },
+                    onOpenWatchlist = onOpenWatchlist
                 )
 
                 Spacer(modifier = Modifier.height(32.dp))

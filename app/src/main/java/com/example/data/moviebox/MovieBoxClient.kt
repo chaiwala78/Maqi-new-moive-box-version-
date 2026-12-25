@@ -1613,6 +1613,22 @@ object MovieBoxClient {
         val se = if (subject.isSeries) season.coerceAtLeast(1) else 0
         val ep = if (subject.isSeries) episode.coerceAtLeast(1) else 0
 
+        val streams = mutableListOf<MovieBoxStream>()
+        val subtitles = mutableListOf<MovieBoxSubtitle>()
+        val debugLines = mutableListOf<String>()
+        var mobileLimited = false
+
+        fun isAllShortMovie(candidates: List<MovieBoxStream>): Boolean {
+            return !subject.isSeries && candidates.isNotEmpty() && candidates.all {
+                MovieBoxMobileBff.isSuspiciouslyShortMovieStream(
+                    isSeries = false,
+                    streamDurationSec = it.durationSeconds,
+                    expectedDurationSec = subject.durationSeconds,
+                    streamSizeBytes = it.sizeBytes
+                )
+            }
+        }
+
         // For playback (non-download), try Official MovieBox Android Mobile BFF (`play-info/v2`) first
         // because [Hindi] dubs often deliver full-length adaptive DASH/MP4 streams (with signed cookies)
         // that return empty on H5/Web BFF. Downloads pass preferLegacyWebH5 = true to keep H5/Web first.
@@ -1627,7 +1643,31 @@ object MovieBoxClient {
                     null
                 }
             if (mobileBundle != null && mobileBundle.streams.isNotEmpty()) {
-                return@withContext mobileBundle
+                val shortOnly = isAllShortMovie(mobileBundle.streams)
+                if (!mobileBundle.isLimited && !shortOnly) {
+                    return@withContext mobileBundle
+                }
+                // Keep play-info/v2 results as fallback + captions, then hunt failover mirrors
+                mobileLimited = mobileBundle.isLimited
+                streams.addAll(mobileBundle.streams)
+                subtitles.addAll(mobileBundle.subtitles)
+                debugLines.add(mobileBundle.rawDebugInfo)
+                Log.w(TAG, "MovieBox play-info/v2 looks short/limited (short=$shortOnly, limited=${mobileBundle.isLimited}); checking failover mirrors for ${subject.title}")
+            }
+
+            // Secondary Mobile BFF mirror lookup (`resource/v2`) when play-info/v2 failed, was limited, or looked short
+            if (streams.isEmpty() || mobileLimited || isAllShortMovie(streams)) {
+                val resBundle = MovieBoxMobileBff.fetchResourceV2(subject.subjectId, se, ep).getOrNull()
+                    ?.takeIf { it.streams.isNotEmpty() }
+                    ?: if (!subject.isSeries || (se == 0 && ep == 0)) {
+                        val altSe = if (se == 0 && ep == 0) 1 else 0
+                        val altEp = if (se == 0 && ep == 0) 1 else 0
+                        MovieBoxMobileBff.fetchResourceV2(subject.subjectId, altSe, altEp).getOrNull()
+                    } else null
+                if (resBundle != null && resBundle.streams.isNotEmpty()) {
+                    streams.addAll(resBundle.streams)
+                    debugLines.add(resBundle.rawDebugInfo)
+                }
             }
         }
 
@@ -1636,10 +1676,6 @@ object MovieBoxClient {
         val encodedPath = URLEncoder.encode(subject.detailPath, "UTF-8")
         val pathQuery = if (subject.detailPath.isNotBlank()) "&detailPath=$encodedPath" else ""
         val playReferer = buildDetailReferer(subject.detailPath, subject.subjectId)
-
-        val streams = mutableListOf<MovieBoxStream>()
-        val subtitles = mutableListOf<MovieBoxSubtitle>()
-        val debugLines = mutableListOf<String>()
 
         fun fetchSingleEndpoint(url: String, host: String): JSONObject? {
             val startMs = System.currentTimeMillis()
@@ -1660,6 +1696,12 @@ object MovieBoxClient {
             }
         }
 
+        fun needsBetterStreams(): Boolean {
+            return streams.isEmpty() ||
+                streams.none { it.resolutionInt >= 720 } ||
+                isAllShortMovie(streams)
+        }
+
         fun queryStreamsFor(qSe: Int, qEp: Int) {
             // 1. Primary: Web play endpoint (unlocks 360p, 480p, 720p AND 1080p with account cookie!)
             val webHost = primaryWebHost()
@@ -1672,8 +1714,8 @@ object MovieBoxClient {
                 }
             }
 
-            // 2. Supplement/Fallback: h5-api play endpoint
-            if (streams.none { it.resolutionInt >= 720 }) {
+            // 2. Supplement/Fallback: h5-api play endpoint (also runs if movie streams look short/preview!)
+            if (needsBetterStreams()) {
                 val playJson = executeWithMirrorFallback(
                     paths = listOf(
                         "/wefeed-h5api-bff/subject/play?subjectId=${subject.subjectId}&se=$qSe&ep=$qEp$pathQuery",
@@ -1688,8 +1730,8 @@ object MovieBoxClient {
                 }
             }
 
-            // 3. Fallback: download endpoint (often exposes 720p MP4 even if play only has 480p)
-            if (streams.isEmpty() || streams.none { it.resolutionInt >= 720 }) {
+            // 3. Fallback: download endpoint (often exposes full-length MP4 even if play only has a 15m preview or 480p)
+            if (needsBetterStreams()) {
                 val downloadJson = executeWithMirrorFallback(
                     paths = listOf(
                         "/wefeed-h5api-bff/subject/download?subjectId=${subject.subjectId}&se=$qSe&ep=$qEp$pathQuery",
@@ -1706,8 +1748,8 @@ object MovieBoxClient {
         }
 
         queryStreamsFor(se, ep)
-        // Bidirectional movie/series fallback
-        if (streams.isEmpty()) {
+        // Bidirectional movie/series fallback (also check alt se/ep when a movie only returned short clips)
+        if (streams.isEmpty() || isAllShortMovie(streams)) {
             val altSe = if (se == 0 && ep == 0) 1 else 0
             val altEp = if (se == 0 && ep == 0) 1 else 0
             queryStreamsFor(altSe, altEp)
@@ -1730,7 +1772,7 @@ object MovieBoxClient {
             }
         }
 
-        if (streams.isEmpty() && preferLegacyWebH5 && subject.subjectId.isNotBlank()) {
+        if ((streams.isEmpty() || isAllShortMovie(streams)) && preferLegacyWebH5 && subject.subjectId.isNotBlank()) {
             val mobileFallback = MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, se, ep).getOrNull()
                 ?: run {
                     val altSe = if (se == 0 && ep == 0) 1 else 0
@@ -1738,11 +1780,27 @@ object MovieBoxClient {
                     MovieBoxMobileBff.fetchPlayInfoV2(subject.subjectId, altSe, altEp).getOrNull()
                 }
             if (mobileFallback != null && mobileFallback.streams.isNotEmpty()) {
-                return@withContext mobileFallback
+                streams.addAll(mobileFallback.streams)
+                subtitles.addAll(mobileFallback.subtitles)
+                debugLines.add(mobileFallback.rawDebugInfo)
+                mobileLimited = mobileLimited || mobileFallback.isLimited
+            }
+            if (streams.isEmpty() || isAllShortMovie(streams)) {
+                val resFallback = MovieBoxMobileBff.fetchResourceV2(subject.subjectId, se, ep).getOrNull()
+                if (resFallback != null && resFallback.streams.isNotEmpty()) {
+                    streams.addAll(resFallback.streams)
+                    debugLines.add(resFallback.rawDebugInfo)
+                }
             }
         }
 
-        finalizeStreamBundle(streams, subtitles, debugLines.joinToString("\n\n"), "S${se}E${ep}")
+        finalizeStreamBundle(
+            streams = streams,
+            subtitles = subtitles,
+            rawDebug = debugLines.joinToString("\n\n"),
+            epLabel = "S${se}E${ep}",
+            isLimited = mobileLimited
+        )
     }
 
     /**
@@ -2668,7 +2726,7 @@ object MovieBoxClient {
 
                 val sizeBytes = s.optLong("size", 0L).takeIf { it > 0L }
                     ?: cleanOptString(s, "size").toLongOrNull() ?: 0L
-                val durationSec = s.optInt("duration", 0)
+                val durationSec = MovieBoxMobileBff.parseDurationSeconds(s)
                 if (MovieBoxMobileBff.isDecoyStream(url, sizeBytes, durationSec)) continue
 
                 val customHeaders = buildHeadersForStreamUrl(url).toMutableMap()
@@ -2694,7 +2752,7 @@ object MovieBoxClient {
                         resolutionInt = resInt,
                         format = format,
                         sizeBytes = sizeBytes,
-                        durationSeconds = s.optInt("duration", 0),
+                        durationSeconds = durationSec,
                         codec = cleanOptString(s, "codec").ifBlank { cleanOptString(s, "codecName") },
                         sourceTag = sourceTag,
                         headers = customHeaders
@@ -2744,14 +2802,21 @@ object MovieBoxClient {
         streams: List<MovieBoxStream>,
         subtitles: List<MovieBoxSubtitle>,
         rawDebug: String,
-        epLabel: String
+        epLabel: String,
+        isLimited: Boolean = false
     ): MovieBoxStreamBundle {
-        val uniqueStreams = streams
-            .distinctBy { it.url }
-            .sortedWith(
-                compareByDescending<MovieBoxStream> { it.resolutionInt }
-                    .thenBy { if (it.format == "MP4") 0 else if (it.format == "HLS") 1 else 2 }
-            )
+        val mergedStreams = streams
+            .groupBy { it.url }
+            .values
+            .map { dupes ->
+                val base = dupes.maxByOrNull { it.durationSeconds } ?: dupes.first()
+                base.copy(
+                    sizeBytes = dupes.maxOfOrNull { it.sizeBytes } ?: base.sizeBytes,
+                    durationSeconds = dupes.maxOfOrNull { it.durationSeconds } ?: base.durationSeconds,
+                    resolutionInt = dupes.maxOfOrNull { it.resolutionInt } ?: base.resolutionInt
+                )
+            }
+        val uniqueStreams = MovieBoxMobileBff.sortStreamsByCompleteness(mergedStreams)
 
         val uniqueSubs = subtitles
             .distinctBy { it.url }
@@ -2773,7 +2838,8 @@ object MovieBoxClient {
             streams = uniqueStreams,
             subtitles = uniqueSubs,
             rawDebugInfo = rawDebug,
-            errorMessage = err
+            errorMessage = err,
+            isLimited = isLimited
         )
     }
 

@@ -380,66 +380,64 @@ fun AnimeMoreScreen(
                                 }
                             }
 
-                            if (LocalShowLabels.current) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
 
-                                Text(
-                                    text = anime.displayTitle,
-                                    color = PureWhite,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth()
+                            Text(
+                                text = anime.displayTitle,
+                                color = PureWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(2.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = StarHighlight,
+                                    modifier = Modifier.size(10.dp)
                                 )
-
-                                Spacer(modifier = Modifier.height(2.dp))
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = null,
-                                        tint = StarHighlight,
-                                        modifier = Modifier.size(10.dp)
+                                val score = if (anime.averageScore != null && anime.averageScore > 0) {
+                                    String.format(java.util.Locale.US, "%.1f", anime.averageScore / 10.0)
+                                } else {
+                                    null
+                                }
+                                if (score != null) {
+                                    Text(
+                                        text = score,
+                                        color = LightGreyText,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                    val score = if (anime.averageScore != null && anime.averageScore > 0) {
-                                        String.format(java.util.Locale.US, "%.1f", anime.averageScore / 10.0)
-                                    } else {
-                                        null
-                                    }
+                                }
+                                val metadataTag = when {
+                                    anime.seasonYear != null && anime.seasonYear > 0 -> "${anime.seasonYear}"
+                                    !anime.type.isNullOrBlank() -> anime.type
+                                    else -> null
+                                }
+                                if (metadataTag != null) {
                                     if (score != null) {
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = score,
-                                            color = LightGreyText,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
+                                            text = "•",
+                                            color = LightGreyText.copy(alpha = 0.5f),
+                                            fontSize = 9.sp
                                         )
+                                        Spacer(modifier = Modifier.width(3.dp))
                                     }
-                                    val metadataTag = when {
-                                        anime.seasonYear != null && anime.seasonYear > 0 -> "${anime.seasonYear}"
-                                        !anime.type.isNullOrBlank() -> anime.type
-                                        else -> null
-                                    }
-                                    if (metadataTag != null) {
-                                        if (score != null) {
-                                            Spacer(modifier = Modifier.width(3.dp))
-                                            Text(
-                                                text = "•",
-                                                color = LightGreyText.copy(alpha = 0.5f),
-                                                fontSize = 9.sp
-                                            )
-                                            Spacer(modifier = Modifier.width(3.dp))
-                                        }
-                                        Text(
-                                            text = metadataTag,
-                                            color = LightGreyText,
-                                            fontSize = 10.sp
-                                        )
-                                    }
+                                    Text(
+                                        text = metadataTag,
+                                        color = LightGreyText,
+                                        fontSize = 10.sp
+                                    )
                                 }
                             }
                         }

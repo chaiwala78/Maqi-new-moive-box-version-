@@ -20,9 +20,10 @@ val ObsidianCardElevated = Color(0xFF14141C) // Elevated card fill
 val BorderGrey = Color(0x1FFFFFFF)        // Translucent subtle stroke (12% white)
 
 // Standardized Accessible Typography Colors (WCAG AA & AAA compliant on OLED/Dark backgrounds)
-val PureWhite = Color(0xFFFFFFFF)         // 100% white for crisp headings & active states
-val HighContrastText = Color(0xFFFAFAFA)  // Primary body & title text (Zinc 50, >12:1 contrast)
-val MediumContrastText = Color(0xFFE4E4E7)// Subtitles & prominent metadata (Zinc 200, >9:1 contrast)
+val PureWhite = Color(0xFFFFFFFF)         // 100% white for crisp icons & active highlights
+val SoftWhite = Color(0xFFEAECEF)         // Calm off-white text for glare-free OLED reading
+val HighContrastText = Color(0xFFEAECEF)  // Primary body & title text (eye-friendly, >15:1 contrast)
+val MediumContrastText = Color(0xFFD4D7DD)// Subtitles & prominent metadata (>12:1 contrast)
 val LightGreyText = Color(0xFFA1A1AA)     // Secondary metadata/subtitle text (Zinc 400, >4.5:1 contrast)
 val TertiaryText = Color(0xFF71717A)      // Subtle metadata & non-essential captions (Zinc 500)
 val StarHighlight = Color(0xFFFFB400)     // Cinematic Gold rating star #FFB400

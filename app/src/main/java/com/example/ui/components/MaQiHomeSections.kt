@@ -340,18 +340,20 @@ fun CompactMiniLandscapeShelfRow(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(5.dp))
+                    if (LocalShowLabels.current) {
+                        Spacer(modifier = Modifier.height(5.dp))
 
-                    Text(
-                        text = anime.displayTitle,
-                        color = Color(0xFFEAEBF0),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = MazzardFontFamily,
-                        lineHeight = 14.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        Text(
+                            text = anime.displayTitle,
+                            color = Color(0xFFEAEBF0),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = MazzardFontFamily,
+                            lineHeight = 14.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -369,11 +371,16 @@ private fun MovieBoxCleanPosterCard(
             anime.displayTitle.contains("hindi", ignoreCase = true)
     }
 
+    val onPosterPeek = LocalPosterPeekCallback.current
     Column(
         modifier = Modifier
             .width(112.dp)
             .captureContainerOrigin()
-            .bouncyClickable(pressedScale = 0.95f) { onClick() }
+            .bouncyCombinedClickable(
+                pressedScale = 0.95f,
+                onLongClick = onPosterPeek?.let { peek -> { peek(anime) } },
+                onClick = onClick
+            )
             .testTag("mb_poster_${anime.id}")
     ) {
         Box(
@@ -410,16 +417,18 @@ private fun MovieBoxCleanPosterCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(7.dp))
-        Text(
-            text = anime.displayTitle,
-            color = Color(0xFFDCDDE6),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = MazzardFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (LocalShowLabels.current) {
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = anime.displayTitle,
+                color = Color(0xFFDCDDE6),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = MazzardFontFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -566,11 +575,16 @@ private fun RankedPosterCard(
             anime.displayTitle.contains("hindi", ignoreCase = true)
     }
 
+    val onPosterPeek = LocalPosterPeekCallback.current
     Column(
         modifier = Modifier
             .width(112.dp)
             .captureContainerOrigin()
-            .bouncyClickable(pressedScale = 0.95f) { onClick() }
+            .bouncyCombinedClickable(
+                pressedScale = 0.95f,
+                onLongClick = onPosterPeek?.let { peek -> { peek(anime) } },
+                onClick = onClick
+            )
             .testTag("ranked_card_${rank}_${anime.id}")
     ) {
         Box(
@@ -628,16 +642,18 @@ private fun RankedPosterCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(7.dp))
-        Text(
-            text = anime.displayTitle,
-            color = Color(0xFFDCDDE6),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = MazzardFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (LocalShowLabels.current) {
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = anime.displayTitle,
+                color = Color(0xFFDCDDE6),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = MazzardFontFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -816,16 +832,18 @@ fun ComingSoonShelfSection(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = anime.displayTitle,
-                        color = Color(0xFFEAEBF0),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = MazzardFontFamily,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (LocalShowLabels.current) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = anime.displayTitle,
+                            color = Color(0xFFEAEBF0),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = MazzardFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     if (onToggleRemind != null) {
                         Spacer(modifier = Modifier.height(5.dp))
@@ -1108,44 +1126,46 @@ fun PopularMixSquareRow(
                             alignment = Alignment.TopCenter,
                             modifier = Modifier.fillMaxSize()
                         )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                                .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            cardTint.copy(alpha = 0.85f),
-                                            Color(0xF00D0F14)
+                        if (LocalShowLabels.current) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                cardTint.copy(alpha = 0.85f),
+                                                Color(0xF00D0F14)
+                                            )
                                         )
                                     )
-                                )
-                        )
-                        Text(
-                            text = anime.displayTitle.uppercase(Locale.US),
-                            color = PureWhite,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = PlusJakartaSansFontFamily,
-                            letterSpacing = 0.15.sp,
-                            lineHeight = 11.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(
-                                shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.85f),
-                                    offset = Offset(0f, 1.5f),
-                                    blurRadius = 5f
-                                )
-                            ),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 5.dp)
-                        )
+                            )
+                            Text(
+                                text = anime.displayTitle.uppercase(Locale.US),
+                                color = PureWhite,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = PlusJakartaSansFontFamily,
+                                letterSpacing = 0.15.sp,
+                                lineHeight = 11.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    shadow = Shadow(
+                                        color = Color.Black.copy(alpha = 0.85f),
+                                        offset = Offset(0f, 1.5f),
+                                        blurRadius = 5f
+                                    )
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
             }

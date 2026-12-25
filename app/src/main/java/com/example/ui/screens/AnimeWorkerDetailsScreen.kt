@@ -123,6 +123,7 @@ fun AnimeWorkerDetailsScreen(
     onPlayEpisode: (anime: Anime, episodeNumber: Int, seasonNumber: Int, server: String) -> Unit,
     onAddToWatchlist: (Anime, String) -> Unit,
     onRemoveFromWatchlist: (Int) -> Unit,
+    onProgressUpdate: (anime: Anime, seasonNumber: Int, episodeNumber: Int, currentSeconds: Int, totalSeconds: Int) -> Unit = { _, _, _, _, _ -> },
     movieBoxDubs: List<com.example.data.moviebox.MovieBoxDubVariant> = emptyList(),
     onSelectDub: ((com.example.data.moviebox.MovieBoxDubVariant) -> Unit)? = null,
     isCleanMode: Boolean = true,
@@ -834,6 +835,9 @@ fun AnimeWorkerDetailsScreen(
                             MaQiToaster.warning("Stream hiccup — reloading HD stream...")
                             reloadKey++
                         },
+                        onProgressUpdate = { curSec, durSec ->
+                            onProgressUpdate(anime, selectedSeasonNumber, selectedEpisodeNumber, curSec, durSec)
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -1350,9 +1354,19 @@ fun AnimeWorkerDetailsScreen(
                             }
 
                             // 6-Column Episodes Grid
-                            val displayedEpisodes = remember(activeEpisodes, isAnimeEpisodeOrderDescending) {
+                            val resumeEpNum = continueWatchingItem?.episodeNumber ?: 0
+                            val isResumeNearlyDone = continueWatchingItem != null &&
+                                continueWatchingItem.totalSeconds > 0 &&
+                                (continueWatchingItem.progressSeconds.toFloat() / continueWatchingItem.totalSeconds.toFloat()) >= 0.90f
+                            val displayedEpisodes = remember(activeEpisodes, isAnimeEpisodeOrderDescending, resumeEpNum) {
                                 val ordered = if (isAnimeEpisodeOrderDescending) activeEpisodes.reversed() else activeEpisodes
-                                if (ordered.size <= 24) ordered else ordered.take(24)
+                                if (ordered.size <= 24) ordered else {
+                                    // Smart window centered around the resume/next unwatched episode
+                                    val targetEp = if (isResumeNearlyDone && resumeEpNum > 0) resumeEpNum + 1 else resumeEpNum
+                                    val idx = ordered.indexOfFirst { it == targetEp }.takeIf { it >= 0 } ?: 0
+                                    val start = ((idx / 6) * 6).coerceIn(0, (ordered.size - 24).coerceAtLeast(0))
+                                    ordered.subList(start, (start + 24).coerceAtMost(ordered.size))
+                                }
                             }
                             Column(
                                 modifier = Modifier
@@ -1368,15 +1382,23 @@ fun AnimeWorkerDetailsScreen(
                                     ) {
                                         rowEpisodes.forEach { epNum ->
                                             val isSelected = selectedEpisodeNumber == epNum
+                                            val isWatched = resumeEpNum > 0 && (
+                                                epNum < resumeEpNum || (epNum == resumeEpNum && isResumeNearlyDone)
+                                            )
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .aspectRatio(1f)
+                                                    .graphicsLayer { alpha = if (isWatched && !isSelected) 0.56f else 1f }
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(if (isSelected) themeColor else Color(0xFF14141E))
                                                     .border(
                                                         width = if (isSelected) 1.5.dp else 1.dp,
-                                                        color = if (isSelected) themeColor else Color(0xFF262634),
+                                                        color = when {
+                                                            isSelected -> themeColor
+                                                            isWatched -> Color(0xFF00E676).copy(alpha = 0.45f)
+                                                            else -> Color(0xFF262634)
+                                                        },
                                                         shape = RoundedCornerShape(10.dp)
                                                     )
                                                     .bouncyClickable(pressedScale = 0.90f) {
@@ -1386,11 +1408,26 @@ fun AnimeWorkerDetailsScreen(
                                             ) {
                                                 Text(
                                                     text = "$epNum",
-                                                    color = if (isSelected) onThemeColor else Color(0xFFD0D0DC),
+                                                    color = when {
+                                                        isSelected -> onThemeColor
+                                                        isWatched -> Color(0xFF00E676)
+                                                        else -> Color(0xFFD0D0DC)
+                                                    },
                                                     fontSize = 14.sp,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                                     fontFamily = MazzardFontFamily
                                                 )
+                                                if (isWatched && !isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "Watched",
+                                                        tint = Color(0xFF00E676),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(3.dp)
+                                                            .size(10.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                         repeat(6 - rowEpisodes.size) {

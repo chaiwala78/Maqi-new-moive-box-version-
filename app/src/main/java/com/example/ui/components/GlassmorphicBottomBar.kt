@@ -883,7 +883,7 @@ fun RowScope.GlassmorphicNavItem(
         when (label.lowercase()) {
             "home" -> 0
             "anime" -> 1
-            "watchlist", "library" -> 2
+            "watchlist", "library", "downloads", "download" -> 2
             "profile", "settings" -> 3
             else -> -1
         }

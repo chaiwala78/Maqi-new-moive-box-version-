@@ -134,12 +134,32 @@ object MovieBoxStreamBridge {
         val validStreams = bundle.streams.filter { it.url.isNotBlank() }
         if (validStreams.isEmpty()) return null
 
-        // Prefer 1080p or 720p MP4/HLS cleanly for crisp instant playback
-        val preferred = validStreams
-            .sortedByDescending { it.resolutionInt }
-            .firstOrNull { it.resolutionInt in 720..1080 }
-            ?: validStreams.maxByOrNull { it.resolutionInt }
-            ?: validStreams.first()
+        // Prefer full-length streams over short previews/clips, then pick 1080p/720p for crisp playback
+        val maxKnownDuration = validStreams.maxOfOrNull { it.durationSeconds } ?: 0
+        val candidatePool = if (!isSeries && maxKnownDuration >= 1800) {
+            val minFullDuration = (maxKnownDuration * 0.70).toInt()
+            validStreams.filter { it.durationSeconds >= minFullDuration || it.durationSeconds == 0 }
+                .ifEmpty { validStreams }
+        } else {
+            validStreams
+        }
+        val sortedCandidates = MovieBoxMobileBff.sortStreamsByCompleteness(candidatePool)
+        val preferred = sortedCandidates.firstOrNull { it.resolutionInt in 720..1080 }
+            ?: sortedCandidates.first()
+
+        if (!isSeries && MovieBoxMobileBff.isSuspiciouslyShortMovieStream(
+                isSeries = false,
+                streamDurationSec = preferred.durationSeconds,
+                expectedDurationSec = effectiveSubject.durationSeconds,
+                streamSizeBytes = preferred.sizeBytes
+            )
+        ) {
+            val mins = preferred.durationSeconds / 60
+            onStatusUpdate?.invoke(
+                if (mins >= 1) "⚠ Source only has a ${mins}m clip/preview"
+                else "⚠ Source may only have a short preview"
+            )
+        }
 
         val audioHint = audioLabelOverride?.takeIf { it.isNotBlank() } ?: when {
             effectiveSubject.title.contains("Hindi", ignoreCase = true) ||
@@ -149,6 +169,12 @@ object MovieBoxStreamBridge {
             else -> "Original"
         }
 
-        return bundle.toExtractResult(selectedStream = preferred, audioLabel = audioHint)
+        return bundle.copy(streams = MovieBoxMobileBff.sortStreamsByCompleteness(validStreams))
+            .toExtractResult(
+                selectedStream = preferred,
+                audioLabel = audioHint,
+                isSeries = isSeries,
+                expectedDurationSeconds = effectiveSubject.durationSeconds
+            )
     }
 }

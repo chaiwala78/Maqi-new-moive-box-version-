@@ -102,8 +102,8 @@ class HomeContentCache private constructor(private val context: Context) {
         private const val PREFS_NAME = "home_content_cache_meta"
         private const val KEY_LAST_FETCH_TIME = "last_home_fetch_time"
 
-        // Freshness TTL: skip redundant startup & tab-switch reloads for 6 hours (Pull-to-Refresh always refreshes live)
-        const val CACHE_FRESHNESS_DURATION_MS = 6 * 60 * 60 * 1000L
+        // Freshness TTL: skip redundant startup & tab-switch reloads for 24 hours (Pull-to-Refresh always refreshes live)
+        const val CACHE_FRESHNESS_DURATION_MS = 24 * 60 * 60 * 1000L
 
         @Volatile
         private var INSTANCE: HomeContentCache? = null

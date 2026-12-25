@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Person
@@ -253,7 +254,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val allowedStaticRoutes = setOf("home", "anime", "watchlist", "profile", "search", "login", "signup")
+                    val allowedStaticRoutes = setOf("home", "anime", "watchlist", "downloads", "profile", "search", "login", "signup")
 
                     val dataUri = activeIntent.data
                     if (dataUri != null) {
@@ -316,6 +317,8 @@ class MainActivity : ComponentActivity() {
                 var currentRoute by remember { mutableStateOf("home") }
                 var activeTab by remember { mutableStateOf("home") }
                 var resetProfileSubScreens by remember { mutableStateOf(0) }
+                var homeScrollToTopTrigger by remember { mutableIntStateOf(0) }
+                var animeScrollToTopTrigger by remember { mutableIntStateOf(0) }
                 var activePlayerState by remember { mutableStateOf<PlayerState?>(null) }
                 var pendingPlayerState by remember { mutableStateOf<PlayerState?>(null) }
                 val requestPlay: (PlayerState) -> Unit = { state ->
@@ -400,7 +403,7 @@ class MainActivity : ComponentActivity() {
                             currentRoute = "ranked_genre_movies"
                         } else if (route.startsWith("search")) {
                             currentRoute = "search"
-                        } else if (route == "login" || route == "signup") {
+                        } else if (route == "login" || route == "signup" || route == "watchlist") {
                             currentRoute = route
                         } else {
                             currentRoute = route
@@ -490,7 +493,8 @@ class MainActivity : ComponentActivity() {
                                     episodeTitle = pState.episodeTitle,
                                     progressSeconds = currentSecs,
                                     totalSeconds = effectiveTotal,
-                                    playerType = currentProvider
+                                    playerType = currentProvider,
+                                    seasonNumber = pState.seasonNumber
                                 )
                             }
                         },
@@ -508,7 +512,8 @@ class MainActivity : ComponentActivity() {
                                     episodeTitle = "Episode $newEp",
                                     progressSeconds = 0,
                                     totalSeconds = pState.totalSeconds,
-                                    playerType = pState.playerType
+                                    playerType = pState.playerType,
+                                    seasonNumber = pState.seasonNumber
                                 )
                             }
                             activePlayerState = pState.copy(
@@ -733,8 +738,8 @@ class MainActivity : ComponentActivity() {
                                     enterTransition = {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val targetRoute = targetState.destination.route ?: ""
-                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "watchlist", "profile") &&
-                                                targetRoute in listOf("home", "anime", "search", "watchlist", "profile")
+                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "downloads", "profile") &&
+                                                targetRoute in listOf("home", "anime", "search", "downloads", "profile")
                                         val isDetailsTarget = targetRoute.startsWith("details/") || targetRoute.startsWith("anime_details/")
                                         when {
                                             isBottomTabSwitch -> {
@@ -763,8 +768,8 @@ class MainActivity : ComponentActivity() {
                                     exitTransition = {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val targetRoute = targetState.destination.route ?: ""
-                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "watchlist", "profile") &&
-                                                targetRoute in listOf("home", "anime", "search", "watchlist", "profile")
+                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "downloads", "profile") &&
+                                                targetRoute in listOf("home", "anime", "search", "downloads", "profile")
                                         val isDetailsTarget = targetRoute.startsWith("details/") || targetRoute.startsWith("anime_details/")
                                         when {
                                             isBottomTabSwitch -> {
@@ -787,8 +792,8 @@ class MainActivity : ComponentActivity() {
                                     popEnterTransition = {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val targetRoute = targetState.destination.route ?: ""
-                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "watchlist", "profile") &&
-                                                targetRoute in listOf("home", "anime", "search", "watchlist", "profile")
+                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "downloads", "profile") &&
+                                                targetRoute in listOf("home", "anime", "search", "downloads", "profile")
                                         val isDetailsOrigin = initialRoute.startsWith("details/") || initialRoute.startsWith("anime_details/")
                                         when {
                                             isBottomTabSwitch -> {
@@ -888,6 +893,7 @@ class MainActivity : ComponentActivity() {
                                     isLoading = isLoadingHome,
                                     isRefreshing = isRefreshingHome,
                                     errorMessage = homeError,
+                                    scrollToTopTrigger = homeScrollToTopTrigger,
                                     onRetry = { viewModel.retryHome() },
                                     onRefresh = { viewModel.refreshActiveHomeCategory() },
                                     onDeleteContinueWatching = { cw ->
@@ -1005,9 +1011,10 @@ class MainActivity : ComponentActivity() {
                                     indiaCharts = indiaRankingCharts,
                                     homeCollectionShelves = homeCollectionShelves,
                                     onCollectionClick = { collectionId, title ->
-                                        viewModel.openMovieBoxCollection(collectionId, title, isAnime = false)
-                                        currentRoute = "see_all"
-                                        navController.navigate("see_all?source=home")
+                                        val encodedId = android.net.Uri.encode(collectionId.trim().ifBlank { "collection" })
+                                        val encodedTitle = android.net.Uri.encode(title.trim().ifBlank { "Top Collection" })
+                                        currentRoute = "ranked_genre_movies"
+                                        navController.navigate("ranked_genre_movies/$encodedId?title=$encodedTitle&mode=collection&source=home")
                                     },
                                     onStarClick = { star ->
                                         if (star.staffId.isNotBlank()) {
@@ -1065,6 +1072,7 @@ class MainActivity : ComponentActivity() {
                                     isLoading = isLoadingAnime,
                                     isRefreshing = isRefreshingAnime,
                                     errorMessage = animeError,
+                                    scrollToTopTrigger = animeScrollToTopTrigger,
                                     onRetry = { viewModel.retryAnime() },
                                     onRefresh = { viewModel.refreshAnimeScreenData() },
                                     onDeleteContinueWatching = { cw ->
@@ -1152,10 +1160,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     animeCollectionShelves = animeCollectionShelves,
                                     onCollectionClick = { collectionId, title ->
-                                        viewModel.openMovieBoxCollection(collectionId, title, isAnime = true)
-                                        currentRoute = "anime_more"
-                                        val encodedTitle = java.net.URLEncoder.encode(title.ifBlank { "Collection" }, "UTF-8")
-                                        navController.navigate("anime_more?title=$encodedTitle")
+                                        val encodedId = android.net.Uri.encode(collectionId.trim().ifBlank { "collection" })
+                                        val encodedTitle = android.net.Uri.encode(title.trim().ifBlank { "Top Collection" })
+                                        currentRoute = "ranked_genre_movies"
+                                        navController.navigate("ranked_genre_movies/$encodedId?title=$encodedTitle&mode=collection&source=anime")
                                     },
                                     onSearchShortcut = {
                                         currentRoute = "search"
@@ -1220,11 +1228,42 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            composable("downloads") {
+                                com.example.ui.screens.DownloadsScreen(
+                                    showBackButton = false,
+                                    onPlaybackProgress = { download, curSec, durSec ->
+                                        viewModel.savePlaybackProgress(
+                                            animeId = download.animeId,
+                                            title = download.animeTitle,
+                                            coverImage = download.thumbnail.orEmpty(),
+                                            bannerImage = download.thumbnail,
+                                            episodeNumber = download.episodeNumber,
+                                            episodeTitle = download.episodeTitle,
+                                            progressSeconds = curSec,
+                                            totalSeconds = durSec,
+                                            playerType = "OFFLINE",
+                                            seasonNumber = download.seasonNumber
+                                        )
+                                    },
+                                    onBackClick = {
+                                        activeTab = "home"
+                                        currentRoute = "home"
+                                        navController.navigate("home") {
+                                            popUpTo("home") { inclusive = false }
+                                        }
+                                    }
+                                )
+                            }
+
                             composable("watchlist") {
                                 val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
 
                                 WatchlistScreen(
                                     watchlist = watchlist,
+                                    onBackClick = {
+                                        currentRoute = "profile"
+                                        navController.popBackStack()
+                                    },
                                     onAnimeClick = { animeId ->
                                         if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(animeId)) {
                                             openHomeOrShortTv(animeId, emptyList())
@@ -1308,6 +1347,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onClearContinueWatching = {
                                         viewModel.clearContinueWatching()
+                                    },
+                                    onOpenWatchlist = {
+                                        currentRoute = "watchlist"
+                                        navController.navigate("watchlist") {
+                                            launchSingleTop = true
+                                        }
                                     },
                                     resetSubScreenTrigger = resetProfileSubScreens,
                                     onNavigateToLogin = {
@@ -1531,6 +1576,20 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRemoveFromWatchlist = { id ->
                                         viewModel.removeFromWatchlist(id)
+                                    },
+                                    onProgressUpdate = { anime, seasonNum, epNum, curSec, durSec ->
+                                        viewModel.savePlaybackProgress(
+                                            animeId = anime.id,
+                                            title = anime.displayTitle,
+                                            coverImage = anime.coverImage.displayImage,
+                                            bannerImage = anime.bannerImage,
+                                            episodeNumber = epNum,
+                                            episodeTitle = "Episode $epNum",
+                                            progressSeconds = curSec,
+                                            totalSeconds = durSec,
+                                            playerType = "MOVIEBOX_DIRECT",
+                                            seasonNumber = seasonNum
+                                        )
                                     }
                                 )
                             }
@@ -1754,21 +1813,34 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(
-                                route = "ranked_genre_movies/{genreId}?title={title}&posterUrl={posterUrl}&genreKeyword={genreKeyword}",
+                                route = "ranked_genre_movies/{genreId}?title={title}&posterUrl={posterUrl}&genreKeyword={genreKeyword}&mode={mode}&source={source}",
                                 arguments = listOf(
                                     navArgument("genreId") { type = NavType.StringType },
                                     navArgument("title") { type = NavType.StringType; defaultValue = "" },
                                     navArgument("posterUrl") { type = NavType.StringType; defaultValue = "" },
-                                    navArgument("genreKeyword") { type = NavType.StringType; defaultValue = "" }
+                                    navArgument("genreKeyword") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("mode") { type = NavType.StringType; defaultValue = "genre" },
+                                    navArgument("source") { type = NavType.StringType; defaultValue = "anime" }
                                 )
                             ) { backStackEntry ->
                                 val genreId = backStackEntry.arguments?.getString("genreId") ?: ""
                                 val title = backStackEntry.arguments?.getString("title") ?: ""
                                 val posterUrl = backStackEntry.arguments?.getString("posterUrl") ?: ""
                                 val genreKeyword = backStackEntry.arguments?.getString("genreKeyword") ?: ""
+                                val mode = backStackEntry.arguments?.getString("mode") ?: "genre"
+                                val source = backStackEntry.arguments?.getString("source") ?: "anime"
+                                val isCollectionMode = mode.equals("collection", ignoreCase = true)
+                                val isAnimeSource = !source.equals("home", ignoreCase = true)
 
-                                LaunchedEffect(genreId) {
-                                    viewModel.loadRankedGenreMovies(genreId, title, posterUrl, genreKeyword)
+                                LaunchedEffect(genreId, title, genreKeyword, isCollectionMode, isAnimeSource) {
+                                    viewModel.loadRankedGenreMovies(
+                                        genreId = genreId,
+                                        title = title,
+                                        posterUrl = posterUrl,
+                                        genreKeyword = genreKeyword,
+                                        isCollection = isCollectionMode,
+                                        isAnime = isAnimeSource
+                                    )
                                 }
 
                                 val genreCard by viewModel.rankedGenreCard.collectAsStateWithLifecycle()
@@ -1783,19 +1855,37 @@ class MainActivity : ComponentActivity() {
                                     genrePosterUrl = if (rankedPoster.isNotBlank()) rankedPoster else posterUrl,
                                     rankedAnimeList = rankedAnimeList,
                                     isLoading = isLoadingRanked,
+                                    isCollection = isCollectionMode,
                                     onAnimeClick = { animeId ->
-                                        currentRoute = "anime_details"
-                                        navController.navigate("anime_details/$animeId?source=anime")
+                                        if (isAnimeSource) {
+                                            currentRoute = "anime_details"
+                                            navController.navigate("anime_details/$animeId?source=anime")
+                                        } else {
+                                            currentRoute = "details"
+                                            navController.navigate("details/$animeId")
+                                        }
                                     },
                                     onPlayMovieServer = { movie, _ ->
-                                        currentRoute = "anime_details"
-                                        navController.navigate("anime_details/${movie.id}?source=anime")
+                                        if (isAnimeSource) {
+                                            currentRoute = "anime_details"
+                                            navController.navigate("anime_details/${movie.id}?source=anime")
+                                        } else {
+                                            currentRoute = "details"
+                                            navController.navigate("details/${movie.id}")
+                                        }
                                     },
                                     onBackClick = {
                                         navController.popBackStack()
                                     },
                                     onRetry = {
-                                        viewModel.loadRankedGenreMovies(genreId, title, posterUrl, genreKeyword)
+                                        viewModel.loadRankedGenreMovies(
+                                            genreId = genreId,
+                                            title = title,
+                                            posterUrl = posterUrl,
+                                            genreKeyword = genreKeyword,
+                                            isCollection = isCollectionMode,
+                                            isAnime = isAnimeSource
+                                        )
                                     }
                                 )
                             }
@@ -1825,11 +1915,11 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // NUVIOMOBILE FLOATING GLASS NAVIGATION BAR WITH JELLY TAB SCRUBBING & DUAL-PASS PILL CLIP
-                    if (!isInPipMode && !isProfileSubScreenOpen && (currentRoute == "home" || currentRoute == "anime" || currentRoute == "watchlist" || currentRoute == "profile" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "curated_collection" || currentRoute == "ranked_genre_movies" || currentRoute == "search")) {
+                    if (!isInPipMode && !isProfileSubScreenOpen && (currentRoute == "home" || currentRoute == "anime" || currentRoute == "downloads" || currentRoute == "profile" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "curated_collection" || currentRoute == "ranked_genre_movies" || currentRoute == "search")) {
                         val selectedTabIndex = when (activeTab) {
                             "home" -> 0
                             "anime" -> 1
-                            "watchlist" -> 2
+                            "downloads" -> 2
                             "profile" -> 3
                             else -> 0
                         }
@@ -1846,8 +1936,10 @@ class MainActivity : ComponentActivity() {
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search") {
+                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search" || currentRoute == "watchlist") {
                                     navController.popBackStack("home", false)
+                                } else if (currentRoute == "home") {
+                                    homeScrollToTopTrigger++
                                 }
                             }
                         }
@@ -1864,26 +1956,28 @@ class MainActivity : ComponentActivity() {
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search") {
+                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search" || currentRoute == "watchlist") {
                                     navController.popBackStack("anime", false)
+                                } else if (currentRoute == "anime") {
+                                    animeScrollToTopTrigger++
                                 }
                             }
                         }
 
-                        val selectWatchlistTab: () -> Unit = {
+                        val selectDownloadsTab: () -> Unit = {
                             AppThemeConfig.setCompactScrolled(false)
-                            if (activeTab != "watchlist") {
+                            if (activeTab != "downloads") {
                                 viewModel.searchAnime("", null)
-                                activeTab = "watchlist"
-                                currentRoute = "watchlist"
-                                navController.navigate("watchlist") {
+                                activeTab = "downloads"
+                                currentRoute = "downloads"
+                                navController.navigate("downloads") {
                                     popUpTo("home") { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details") {
-                                    navController.popBackStack("watchlist", false)
+                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details" || currentRoute == "watchlist") {
+                                    navController.popBackStack("downloads", false)
                                 }
                             }
                         }
@@ -1900,7 +1994,7 @@ class MainActivity : ComponentActivity() {
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details") {
+                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details" || currentRoute == "watchlist") {
                                     navController.popBackStack("profile", false)
                                 } else {
                                     resetProfileSubScreens++
@@ -1915,7 +2009,7 @@ class MainActivity : ComponentActivity() {
                                 when (idx) {
                                     0 -> selectHomeTab()
                                     1 -> selectAnimeTab()
-                                    2 -> selectWatchlistTab()
+                                    2 -> selectDownloadsTab()
                                     3 -> selectProfileTab()
                                 }
                             },
@@ -1958,21 +2052,21 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.testTag("navigation_item_anime")
                             )
 
-                            // Tab 3: Watchlist (Official Nuvio sidebar_library vector)
-                            val watchlistSelected = activeTab == "watchlist"
+                            // Tab 3: Downloads
+                            val downloadsSelected = activeTab == "downloads"
                             GlassmorphicNavItem(
-                                selected = watchlistSelected,
-                                onClick = selectWatchlistTab,
+                                selected = downloadsSelected,
+                                onClick = selectDownloadsTab,
                                 icon = {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.sidebar_library),
-                                        contentDescription = "Watchlist",
+                                        imageVector = Icons.Default.FileDownload,
+                                        contentDescription = "Downloads",
                                         tint = LocalContentColor.current,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 },
-                                label = stringResource(R.string.nav_watchlist),
-                                modifier = Modifier.testTag("navigation_item_watchlist")
+                                label = "Downloads",
+                                modifier = Modifier.testTag("navigation_item_downloads")
                             )
 
                             // Tab 4: Profile
@@ -2043,11 +2137,9 @@ class MainActivity : ComponentActivity() {
                         OfflineOverlay(
                             isOnlineState = isOnlineState,
                             onOpenDownloads = {
-                                AppThemeConfig.requestedProfileSubScreen.value = "DOWNLOADS"
-                                AppThemeConfig.isProfileSubScreenOpen.value = true
-                                activeTab = "profile"
-                                currentRoute = "profile"
-                                navController.navigate("profile") {
+                                activeTab = "downloads"
+                                currentRoute = "downloads"
+                                navController.navigate("downloads") {
                                     popUpTo("home") { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true

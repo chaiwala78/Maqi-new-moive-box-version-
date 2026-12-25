@@ -70,6 +70,7 @@ fun RankedGenreMoviesScreen(
     onPlayMovieServer: (Anime, Int) -> Unit,
     onBackClick: () -> Unit,
     onRetry: () -> Unit = {},
+    isCollection: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val haptic = rememberHapticFeedback()
@@ -78,25 +79,29 @@ fun RankedGenreMoviesScreen(
     val themeGradient = LocalThemeAccentGradient.current
     val themeGlow = LocalThemeGlowColor.current
 
-    // Format display title with emoji prefix if not already present
-    val displayHeaderTitle = remember(genreTitle) {
+    // Format display title cleanly (preserve exact collection names like "Crime Drama Series")
+    val displayHeaderTitle = remember(genreTitle, isCollection) {
         val trimmed = genreTitle.trim()
-        val clean = trimmed.replace(Regex("^[⚡🔥🎬✨🍿💖🔍🔮\\s]+"), "").trim()
-        val titleWithHits = if (clean.equals("Action", ignoreCase = true)) {
-            "Action Hits"
-        } else if (!clean.endsWith("Hits", ignoreCase = true) && !clean.contains("Movies", ignoreCase = true) && !clean.contains("Top", ignoreCase = true)) {
-            "$clean Hits"
+        val clean = trimmed.replace(Regex("^[⚡🔥🎬✨🍿💖🔍🔮!\\s]+"), "").trim()
+        if (isCollection) {
+            clean.ifBlank { "Top Collection" }
         } else {
-            clean
+            val titleWithHits = if (clean.equals("Action", ignoreCase = true)) {
+                "Action Hits"
+            } else if (!clean.endsWith("Hits", ignoreCase = true) && !clean.contains("Movies", ignoreCase = true) && !clean.contains("Top", ignoreCase = true)) {
+                "$clean Hits"
+            } else {
+                clean
+            }
+            "⚡ $titleWithHits"
         }
-        "⚡ $titleWithHits"
     }
 
-    val badgeText = remember(genreCard?.badge) {
-        if (!genreCard?.badge.isNullOrBlank()) {
-            genreCard!!.badge.uppercase()
-        } else {
-            "SEASONAL RELEASES"
+    val badgeText = remember(genreCard?.badge, isCollection) {
+        when {
+            !genreCard?.badge.isNullOrBlank() -> genreCard!!.badge.uppercase()
+            isCollection -> "TOP COLLECTION"
+            else -> "SEASONAL RELEASES"
         }
     }
 
@@ -220,7 +225,7 @@ fun RankedGenreMoviesScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = "No anime available right now",
+                        text = "No titles available right now",
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -228,7 +233,7 @@ fun RankedGenreMoviesScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "We couldn't find anime in this category. Try refreshing or check back soon.",
+                        text = "We couldn't find titles in this collection. Try refreshing or check back soon.",
                         color = Color(0xFF9E9EA7),
                         fontSize = 14.sp,
                         fontFamily = MazzardFontFamily
@@ -426,14 +431,14 @@ fun RankedMovieCardItem(
     }
 
     // Genre extraction & metadata
-    val genre = anime.genres?.firstOrNull() ?: anime.getCardBadges().contentType.ifBlank { "Anime" }
-    val yearText = if (anime.seasonYear != null && anime.seasonYear > 0) "${anime.seasonYear}" else (anime.type ?: "Anime")
+    val genre = anime.genres?.firstOrNull() ?: anime.getCardBadges().contentType.ifBlank { "Featured" }
+    val yearText = if (anime.seasonYear != null && anime.seasonYear > 0) "${anime.seasonYear}" else (anime.type?.takeIf { it.isNotBlank() } ?: if (anime.isMovie) "Movie" else "Series")
     val epsText = if (anime.isMovie || anime.status?.lowercase() == "movie") {
         "Movie"
     } else if (anime.episodes != null && anime.episodes > 0) {
         "${anime.episodes} Eps"
     } else {
-        "TV Series"
+        "Series"
     }
     val metaText = "$genre • $epsText • $yearText"
 
@@ -443,7 +448,7 @@ fun RankedMovieCardItem(
         if (!raw.isNullOrBlank()) {
             raw
         } else {
-            "Experience the captivating story, breathtaking animation, and thrilling journey of ${anime.displayTitle}."
+            "Watch now and explore the story of ${anime.displayTitle}."
         }
     }
 

@@ -214,10 +214,28 @@ fun SearchScreen(
         SearchSuggestionEngine.getAlternativeSuggestions(searchQuery, dynamicTitles)
     }
 
+    var peekedSearchItem by remember { mutableStateOf<Anime?>(null) }
+
+    com.example.ui.components.MaQiPosterPeekDialog(
+        anime = peekedSearchItem,
+        isAnimeSection = peekedSearchItem?.let {
+            !com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) && it.id < 10_000_000
+        } == true,
+        onDismiss = { peekedSearchItem = null },
+        onPlayNow = { item ->
+            peekedSearchItem = null
+            onAnimeClick(item.id)
+        },
+        onOpenDetails = { item ->
+            peekedSearchItem = null
+            onAnimeClick(item.id)
+        }
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(PureBlack)
+            .background(MaQiDesign.Background)
     ) {
         PersistentSearchBar(
             query = searchQuery,
@@ -570,9 +588,12 @@ fun SearchScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clickable {
-                                                        onAnimeClick(anime.id)
-                                                    }
+                                                    .captureContainerOrigin()
+                                                    .bouncyCombinedClickable(
+                                                        pressedScale = 0.95f,
+                                                        onLongClick = { peekedSearchItem = anime },
+                                                        onClick = { onAnimeClick(anime.id) }
+                                                    )
                                             ) {
                                                 Box(
                                                     modifier = Modifier
@@ -827,9 +848,11 @@ fun SearchScreen(
                                         scaleY = itemScale.value
                                     }
                                     .captureContainerOrigin()
-                                    .clickable {
-                                        onAnimeClick(anime.id)
-                                    }
+                                    .bouncyCombinedClickable(
+                                        pressedScale = 0.98f,
+                                        onLongClick = { peekedSearchItem = anime },
+                                        onClick = { onAnimeClick(anime.id) }
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {

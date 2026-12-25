@@ -687,6 +687,10 @@ fun NativePlayerScreen(
                     }
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    if (exoPlayer.duration > 0L) {
+                        val endSec = (exoPlayer.duration / 1000L).toInt().coerceAtLeast(1)
+                        onProgressUpdate?.invoke(endSec, endSec)
+                    }
                     if (!isMovie && !autoPlayCancelled && onNextEpisode != null) {
                         onNextEpisode()
                     }

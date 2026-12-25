@@ -437,6 +437,7 @@ fun rememberMaQiArtworkBackdrop(
 val LocalPosterPeekCallback = staticCompositionLocalOf<((Anime) -> Unit)?> { null }
 
 data class MaQiPosterPeekRequest(
+    val ownerId: Any = Any(),
     val anime: Anime,
     val isAnimeSection: Boolean,
     val onDismiss: () -> Unit,
@@ -465,6 +466,7 @@ fun MaQiPosterPeekDialog(
     onAddToWatchlist: ((Anime) -> Unit)? = null,
     onShuffleAgain: (() -> Unit)? = null
 ) {
+    val ownerId = remember { Any() }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentOnPlayNow by rememberUpdatedState(onPlayNow)
     val currentOnOpenDetails by rememberUpdatedState(onOpenDetails)
@@ -474,6 +476,7 @@ fun MaQiPosterPeekDialog(
     LaunchedEffect(anime, isAnimeSection) {
         if (anime != null) {
             MaQiPosterPeekController.activeRequest = MaQiPosterPeekRequest(
+                ownerId = ownerId,
                 anime = anime,
                 isAnimeSection = isAnimeSection,
                 onDismiss = { currentOnDismiss() },
@@ -482,14 +485,16 @@ fun MaQiPosterPeekDialog(
                 onAddToWatchlist = currentOnAddToWatchlist,
                 onShuffleAgain = currentOnShuffleAgain
             )
-        } else if (MaQiPosterPeekController.activeRequest != null) {
+        } else if (MaQiPosterPeekController.activeRequest?.ownerId === ownerId) {
             MaQiPosterPeekController.activeRequest = null
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(ownerId) {
         onDispose {
-            MaQiPosterPeekController.activeRequest = null
+            if (MaQiPosterPeekController.activeRequest?.ownerId === ownerId) {
+                MaQiPosterPeekController.activeRequest = null
+            }
         }
     }
 }

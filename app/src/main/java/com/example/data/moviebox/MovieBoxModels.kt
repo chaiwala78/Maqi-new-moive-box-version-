@@ -130,13 +130,19 @@ data class MovieBoxStreamBundle(
     val streams: List<MovieBoxStream> = emptyList(),
     val subtitles: List<MovieBoxSubtitle> = emptyList(),
     val rawDebugInfo: String = "",
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isLimited: Boolean = false
 ) {
     /**
      * Converts this bundle into MaQi's standard [ExtractResult] so NativePlayerScreen
      * and DownloadOptionsBottomSheet immediately play/download with all quality variants and subtitles.
      */
-    fun toExtractResult(selectedStream: MovieBoxStream, audioLabel: String = "Hindi / Original"): ExtractResult {
+    fun toExtractResult(
+        selectedStream: MovieBoxStream,
+        audioLabel: String = "Hindi / Original",
+        isSeries: Boolean = false,
+        expectedDurationSeconds: Int = 0
+    ): ExtractResult {
         val defaultHeaders = selectedStream.headers.ifEmpty {
             mapOf("Referer" to MovieBoxClient.getActiveReferer())
         }
@@ -147,12 +153,25 @@ data class MovieBoxStreamBundle(
                 isDefault = idx == 0 || sub.languageCode.equals("en", ignoreCase = true)
             )
         }
+        fun clipSuffix(stream: MovieBoxStream): String {
+            val short = MovieBoxMobileBff.isSuspiciouslyShortMovieStream(
+                isSeries = isSeries,
+                streamDurationSec = stream.durationSeconds,
+                expectedDurationSec = expectedDurationSeconds,
+                streamSizeBytes = stream.sizeBytes
+            )
+            return if (short && stream.durationSeconds >= 60) {
+                " • ${stream.durationSeconds / 60}m clip"
+            } else if (short) {
+                " • preview"
+            } else ""
+        }
         val mappedAll = streams.map { stream ->
             val streamHeaders = stream.headers.ifEmpty { defaultHeaders }
+            val sizePart = if (stream.formattedSize.isNotBlank()) " (${stream.formattedSize})" else ""
             ExtractedStreamLink(
                 id = stream.id.ifBlank { "mb_${stream.quality}_${stream.url.hashCode()}" },
-                name = "${stream.sourceTag} ${stream.quality}" +
-                    if (stream.formattedSize.isNotBlank()) " (${stream.formattedSize})" else "",
+                name = "${stream.sourceTag} ${stream.quality}$sizePart${clipSuffix(stream)}",
                 quality = stream.quality,
                 url = stream.url,
                 type = when {
@@ -170,6 +189,7 @@ data class MovieBoxStreamBundle(
                 isDownloadOnly = false
             )
         }
+        val selectedClipTag = clipSuffix(selectedStream).replace(" • ", ", ")
         return ExtractResult(
             url = selectedStream.url,
             headers = defaultHeaders,
@@ -177,7 +197,7 @@ data class MovieBoxStreamBundle(
             subtitleTracks = mappedSubs,
             streamLinks = mappedAll,
             downloadLinks = mappedAll,
-            sourceName = "Direct HD (${selectedStream.quality})"
+            sourceName = "Direct HD (${selectedStream.quality}$selectedClipTag)"
         )
     }
 }

@@ -13,6 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -301,13 +302,18 @@ fun MaQiAdUnlockDialog(
             }
         }
     } else {
+        val canUnlockOrExit = remainingSeconds <= 0 || loadFailed
         Dialog(
-            onDismissRequest = { /* Keep open until unlocked or explicit close icon */ },
+            onDismissRequest = { if (canUnlockOrExit) onDismiss() },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
-                dismissOnClickOutside = false
+                dismissOnClickOutside = false,
+                dismissOnBackPress = canUnlockOrExit
             )
         ) {
+            BackHandler(enabled = !canUnlockOrExit) {
+                // Disable back navigation until countdown completes or sponsor fails to load
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -321,26 +327,32 @@ fun MaQiAdUnlockDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF13131A))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("ad_unlock_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close sponsor view",
-                            tint = Color.White
-                        )
+                    if (canUnlockOrExit) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("ad_unlock_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close sponsor view",
+                                tint = Color.White
+                            )
+                        }
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = if (canUnlockOrExit) 0.dp else 4.dp)
+                    ) {
                         Text(
                             text = when {
-                                remainingSeconds <= 0 -> "Ready to Unlock!"
+                                canUnlockOrExit -> "Ready to Unlock!"
                                 !hasPageLoaded && isPageLoading -> "Loading sponsor page..."
-                                else -> "Sponsor • Unlock in ${remainingSeconds}s"
+                                else -> "Sponsor Preview"
                             },
                             color = Color.White,
                             fontSize = 14.sp,
@@ -355,7 +367,7 @@ fun MaQiAdUnlockDialog(
                         )
                     }
 
-                    if (remainingSeconds <= 0 || loadFailed) {
+                    if (canUnlockOrExit) {
                         Button(
                             onClick = {
                                 AdConfigManager.grantUnlockPass(context)
@@ -375,6 +387,33 @@ fun MaQiAdUnlockDialog(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = MazzardFontFamily
                             )
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF2B2B33),
+                            modifier = Modifier.testTag("ad_unlock_countdown_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                if (!hasPageLoaded && isPageLoading) {
+                                    CircularProgressIndicator(
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        strokeWidth = 1.8.dp,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Continue in $remainingSeconds",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = MazzardFontFamily
+                                )
+                            }
                         }
                     }
                 }

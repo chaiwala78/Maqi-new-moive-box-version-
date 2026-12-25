@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -607,7 +608,10 @@ fun ProfileSettingsGroup(
     onNavigateToLogin: () -> Unit,
     onOpenLogoutDialog: () -> Unit,
     onToggleHaptic: (Boolean) -> Unit,
-    triggerHaptic: () -> Unit
+    triggerHaptic: () -> Unit,
+    watchlistCount: Int = 0,
+    watchlistCompletedCount: Int = 0,
+    onOpenWatchlist: () -> Unit = {}
 ) {
     // App Section
     Text(
@@ -628,14 +632,42 @@ fun ProfileSettingsGroup(
         border = BorderStroke(1.dp, CardBorderColor)
     ) {
         Column {
+            val watchlistSubtitle = when {
+                watchlistCount > 0 && watchlistCompletedCount > 0 ->
+                    "$watchlistCount saved • $watchlistCompletedCount completed"
+                watchlistCount > 0 ->
+                    "$watchlistCount ${if (watchlistCount == 1) "title" else "titles"} saved"
+                else -> "Save movies, series & anime to watch later"
+            }
+
             ProfileRowWithIconAndText(
-                title = "Offline Downloads",
-                subtitle = "Manage downloaded anime episodes",
-                icon = Icons.Default.FileDownload,
+                title = stringResource(R.string.my_watchlist),
+                subtitle = watchlistSubtitle,
+                icon = Icons.Outlined.BookmarkBorder,
                 onClick = {
                     triggerHaptic()
-                    onOpenSubScreen("DOWNLOADS")
-                }
+                    onOpenWatchlist()
+                },
+                rightContent = if (watchlistCount > 0) {
+                    {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaQiDesign.CardElevated)
+                                .border(0.7.dp, MaQiDesign.Border, RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 2.5.dp)
+                        ) {
+                            Text(
+                                text = "$watchlistCount",
+                                color = Color(0xFFD1D5DB),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                } else null
             )
 
             HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
