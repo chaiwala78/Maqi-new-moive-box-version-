@@ -451,10 +451,43 @@ fun NativePlayerScreen(
             .setDefaultRequestProperties(result.headers)
     }
 
-    val mediaSourceFactory = remember(httpDataSourceFactory) {
-        val universalDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpDataSourceFactory)
-        DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(universalDataSourceFactory)
+    val offlineDashMeta = remember(result.url) {
+        if (result.url.startsWith("file://", ignoreCase = true) &&
+            result.url.endsWith(com.example.data.downloader.OfflineDashHelper.MARKER_FILE_NAME, ignoreCase = true)
+        ) {
+            val path = Uri.parse(result.url).path
+            if (!path.isNullOrBlank()) com.example.data.downloader.OfflineDashHelper.readDashMeta(path) else null
+        } else null
+    }
+
+    val offlineDashFactoryPair = remember(offlineDashMeta?.cacheDirPath) {
+        offlineDashMeta?.let {
+            com.example.data.downloader.OfflineDashHelper.createOfflineMediaSourceFactory(context, it.cacheDirPath)
+        }
+    }
+
+    DisposableEffect(offlineDashMeta?.cacheDirPath) {
+        val cachePath = offlineDashMeta?.cacheDirPath
+        onDispose {
+            if (!cachePath.isNullOrBlank()) {
+                com.example.data.downloader.OfflineDashHelper.releaseCache(cachePath)
+            }
+        }
+    }
+
+    val mediaSourceFactory = remember(httpDataSourceFactory, result.url, offlineDashFactoryPair) {
+        if (offlineDashFactoryPair != null) {
+            offlineDashFactoryPair.first
+        } else {
+            val cachedUpstream = MaQiPlayerCache.wrapHttpDataSource(
+                context = context,
+                streamUrl = result.url,
+                upstreamFactory = httpDataSourceFactory
+            )
+            val universalDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, cachedUpstream)
+            DefaultMediaSourceFactory(context)
+                .setDataSourceFactory(universalDataSourceFactory)
+        }
     }
 
     val onThemeColor = LocalOnThemeColor.current
@@ -474,10 +507,19 @@ fun NativePlayerScreen(
         subTracks: List<com.example.data.extractor.ExtractedSubtitleTrack>,
         streamType: String? = null
     ): MediaItem {
-        val builder = MediaItem.Builder().setUri(streamUrl)
-        val lowerStream = streamUrl.lowercase()
+        val isOfflineDash = offlineDashMeta != null &&
+            streamUrl.endsWith(com.example.data.downloader.OfflineDashHelper.MARKER_FILE_NAME, ignoreCase = true)
+        val effectiveUri = if (isOfflineDash) offlineDashMeta!!.manifestUrl else streamUrl
+        val builder = MediaItem.Builder().setUri(effectiveUri)
+        val lowerStream = effectiveUri.lowercase()
         val lowerType = streamType?.lowercase().orEmpty()
         when {
+            isOfflineDash -> {
+                builder.setMimeType(MimeTypes.APPLICATION_MPD)
+                if (offlineDashMeta!!.streamKeys.isNotEmpty()) {
+                    builder.setStreamKeys(offlineDashMeta.streamKeys)
+                }
+            }
             lowerType == "dash" || lowerStream.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
             lowerType == "hls" || lowerStream.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }

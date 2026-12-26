@@ -190,13 +190,16 @@ data class MovieBoxStreamBundle(
             )
         }
         val selectedClipTag = clipSuffix(selectedStream).replace(" • ", ", ")
+        val downloadableOnly = mappedAll.filter {
+            !it.type.equals("dash", ignoreCase = true) && !it.url.contains(".mpd", ignoreCase = true)
+        }
         return ExtractResult(
             url = selectedStream.url,
             headers = defaultHeaders,
             subtitles = mappedSubs.map { it.url },
             subtitleTracks = mappedSubs,
             streamLinks = mappedAll,
-            downloadLinks = mappedAll,
+            downloadLinks = downloadableOnly.ifEmpty { mappedAll },
             sourceName = "Direct HD (${selectedStream.quality}$selectedClipTag)"
         )
     }

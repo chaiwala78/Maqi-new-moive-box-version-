@@ -1040,6 +1040,7 @@ class MainActivity : ComponentActivity() {
                                 val animeHeroItems by viewModel.animeHeroItems.collectAsStateWithLifecycle()
                                 val tabbedAnimeRankings by viewModel.tabbedAnimeRankings.collectAsStateWithLifecycle()
                                 val animeCollectionShelves by viewModel.animeCollectionShelves.collectAsStateWithLifecycle()
+                                val animeFilterChips by viewModel.animeFilterChips.collectAsStateWithLifecycle()
                                 val allAnimationList by viewModel.allAnimationAnime.collectAsStateWithLifecycle()
                                 val continueWatchingAnime by viewModel.continueWatchingAnime.collectAsStateWithLifecycle()
                                 val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
@@ -1059,6 +1060,7 @@ class MainActivity : ComponentActivity() {
                                     animeHeroItems = animeHeroItems,
                                     tabbedAnimeRankings = tabbedAnimeRankings,
                                     animeCategories = animeCategories,
+                                    animeFilterChips = animeFilterChips,
                                     allAnimationList = allAnimationList,
                                     continueWatchingList = continueWatchingAnime,
                                     watchlist = watchlist,

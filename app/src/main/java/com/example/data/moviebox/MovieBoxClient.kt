@@ -1619,7 +1619,10 @@ object MovieBoxClient {
         var mobileLimited = false
 
         fun isAllShortMovie(candidates: List<MovieBoxStream>): Boolean {
-            return !subject.isSeries && candidates.isNotEmpty() && candidates.all {
+            if (subject.isSeries) return false
+            val realNonRescued = candidates.filterNot { it.id.startsWith("mobdash:") }
+            val pool = realNonRescued.ifEmpty { candidates }
+            return pool.isNotEmpty() && pool.all {
                 MovieBoxMobileBff.isSuspiciouslyShortMovieStream(
                     isSeries = false,
                     streamDurationSec = it.durationSeconds,
@@ -1799,7 +1802,8 @@ object MovieBoxClient {
             subtitles = subtitles,
             rawDebug = debugLines.joinToString("\n\n"),
             epLabel = "S${se}E${ep}",
-            isLimited = mobileLimited
+            isLimited = mobileLimited,
+            preferDashOverShortMovie = !subject.isSeries && !preferLegacyWebH5
         )
     }
 
@@ -2803,7 +2807,8 @@ object MovieBoxClient {
         subtitles: List<MovieBoxSubtitle>,
         rawDebug: String,
         epLabel: String,
-        isLimited: Boolean = false
+        isLimited: Boolean = false,
+        preferDashOverShortMovie: Boolean = false
     ): MovieBoxStreamBundle {
         val mergedStreams = streams
             .groupBy { it.url }
@@ -2816,7 +2821,10 @@ object MovieBoxClient {
                     resolutionInt = dupes.maxOfOrNull { it.resolutionInt } ?: base.resolutionInt
                 )
             }
-        val uniqueStreams = MovieBoxMobileBff.sortStreamsByCompleteness(mergedStreams)
+        val uniqueStreams = MovieBoxMobileBff.sortStreamsByCompleteness(
+            mergedStreams,
+            preferDashOverShortMovie = preferDashOverShortMovie
+        )
 
         val uniqueSubs = subtitles
             .distinctBy { it.url }

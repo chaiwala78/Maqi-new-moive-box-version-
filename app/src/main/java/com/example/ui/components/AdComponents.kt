@@ -92,7 +92,13 @@ import kotlinx.coroutines.delay
 @Composable
 fun MaQiAdUnlockDialog(
     onUnlocked: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    titleOverride: String? = null,
+    badgeOverride: String? = null,
+    messageOverride: String? = null,
+    ctaLabelOverride: String? = null,
+    subtitleOverride: String? = null,
+    grantGlobalPass: Boolean = true
 ) {
     val context = LocalContext.current
     val cfg by AdConfigManager.configState.collectAsState()
@@ -108,16 +114,21 @@ fun MaQiAdUnlockDialog(
     var remainingSeconds by remember(cfg.countdownSeconds) {
         mutableIntStateOf(cfg.countdownSeconds.coerceIn(3, 30))
     }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val formattedMessage = remember(cfg.gateMessage, cfg.unlockHours) {
-        cfg.gateMessage.replace("{hours}", cfg.unlockHours.coerceAtLeast(1).toString())
+    val formattedMessage = remember(cfg.gateMessage, cfg.unlockHours, messageOverride) {
+        messageOverride ?: cfg.gateMessage.replace("{hours}", cfg.unlockHours.coerceAtLeast(1).toString())
     }
+    val resolvedTitle = titleOverride ?: cfg.gateTitle
+    val resolvedBadge = badgeOverride ?: if (cfg.unlockHours > 0) "${cfg.unlockHours} Hours Ad-Free Pass" else null
+    val resolvedCtaLabel = ctaLabelOverride ?: "Unlock & Play"
+    val resolvedSubtitle = subtitleOverride ?: "Sandboxed view • ${cfg.unlockHours}h ad-free after unlock"
 
     fun startAdSession(excludeUrl: String? = null) {
         val nextUrl = AdConfigManager.pickDirectLinkUrl(context, excludeUrl = excludeUrl)
         if (nextUrl == null) {
-            AdConfigManager.grantUnlockPass(context)
+            if (grantGlobalPass) {
+                AdConfigManager.grantUnlockPass(context)
+            }
             onUnlocked()
             return
         }
@@ -161,18 +172,7 @@ fun MaQiAdUnlockDialog(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                webViewRef?.let { wv ->
-                    wv.stopLoading()
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    wv.destroy()
-                }
-                webViewRef = null
-            }
-        }
-    }
+    // SandboxedAdWebView manages per-URL WebView lifecycle and destruction cleanly via DisposableEffect(url).
 
     if (stage == AdUnlockStage.INTRO) {
         Dialog(
@@ -212,7 +212,7 @@ fun MaQiAdUnlockDialog(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = cfg.gateTitle,
+                        text = resolvedTitle,
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -222,7 +222,7 @@ fun MaQiAdUnlockDialog(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    if (cfg.unlockHours > 0) {
+                    if (!resolvedBadge.isNullOrBlank()) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -238,7 +238,7 @@ fun MaQiAdUnlockDialog(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "${cfg.unlockHours} Hours Ad-Free Pass",
+                                text = resolvedBadge,
                                 color = Color(0xFF00E676),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -360,7 +360,7 @@ fun MaQiAdUnlockDialog(
                             fontFamily = MazzardFontFamily
                         )
                         Text(
-                            text = "Sandboxed view • ${cfg.unlockHours}h ad-free after unlock",
+                            text = resolvedSubtitle,
                             color = Color(0xFF9A9AA5),
                             fontSize = 11.sp,
                             fontFamily = MazzardFontFamily
@@ -370,7 +370,9 @@ fun MaQiAdUnlockDialog(
                     if (canUnlockOrExit) {
                         Button(
                             onClick = {
-                                AdConfigManager.grantUnlockPass(context)
+                                if (grantGlobalPass) {
+                                    AdConfigManager.grantUnlockPass(context)
+                                }
                                 onUnlocked()
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -382,7 +384,7 @@ fun MaQiAdUnlockDialog(
                             modifier = Modifier.testTag("ad_unlock_ready_button")
                         ) {
                             Text(
-                                text = "Unlock & Play",
+                                text = resolvedCtaLabel,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = MazzardFontFamily
@@ -447,7 +449,11 @@ fun MaQiAdUnlockDialog(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "You can retry or unlock streaming right away.",
+                                text = if (grantGlobalPass) {
+                                    "You can retry or unlock streaming right away."
+                                } else {
+                                    "You can retry or unlock this feature right away."
+                                },
                                 color = Color(0xFF9A9AA5),
                                 fontSize = 13.sp,
                                 fontFamily = MazzardFontFamily,
@@ -472,7 +478,9 @@ fun MaQiAdUnlockDialog(
                                 }
                                 Button(
                                     onClick = {
-                                        AdConfigManager.grantUnlockPass(context)
+                                        if (grantGlobalPass) {
+                                            AdConfigManager.grantUnlockPass(context)
+                                        }
                                         onUnlocked()
                                     },
                                     colors = ButtonDefaults.buttonColors(
@@ -481,22 +489,34 @@ fun MaQiAdUnlockDialog(
                                     ),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text("Unlock & Play", fontWeight = FontWeight.Bold)
+                                    Text(resolvedCtaLabel, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     } else {
-                        SandboxedAdWebView(
-                            url = urlToLoad,
-                            onWebViewCreated = { webViewRef = it },
-                            onPageStarted = { isPageLoading = true },
-                            onPageFinished = {
-                                isPageLoading = false
-                                hasPageLoaded = true
-                            },
-                            onMainFrameError = { failedUrl -> tryFallbackOrFailOpen(failedUrl) },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        val backupUrl = remember(urlToLoad, cfg.adsterraDirectUrl, cfg.monetagDirectUrl) {
+                            val a = cfg.adsterraDirectUrl.trim()
+                            val m = cfg.monetagDirectUrl.trim()
+                            when {
+                                urlToLoad.equals(a, ignoreCase = true) && AdConfigManager.isValidHttpsUrl(m) -> m
+                                urlToLoad.equals(m, ignoreCase = true) && AdConfigManager.isValidHttpsUrl(a) -> a
+                                else -> urlToLoad
+                            }
+                        }
+                        androidx.compose.runtime.key(urlToLoad) {
+                            SandboxedAdWebView(
+                                url = urlToLoad,
+                                fallbackBannerHtml = cfg.adsterraBannerHtml,
+                                fallbackDirectUrl = backupUrl,
+                                onPageStarted = { isPageLoading = true },
+                                onPageFinished = {
+                                    isPageLoading = false
+                                    hasPageLoaded = true
+                                },
+                                onMainFrameError = { failedUrl -> tryFallbackOrFailOpen(failedUrl) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
 
                         if (isPageLoading) {
                             Box(
@@ -545,20 +565,35 @@ private enum class AdUnlockStage {
 @Composable
 private fun SandboxedAdWebView(
     url: String,
-    onWebViewCreated: (WebView) -> Unit,
+    fallbackBannerHtml: String,
+    fallbackDirectUrl: String,
     onPageStarted: () -> Unit,
     onPageFinished: () -> Unit,
     onMainFrameError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val localWebView = remember(url) { arrayOfNulls<WebView>(1) }
+    DisposableEffect(url) {
+        onDispose {
+            runCatching {
+                localWebView[0]?.let { wv ->
+                    wv.stopLoading()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
+                localWebView[0] = null
+            }
+        }
+    }
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
+                localWebView[0] = this
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                setBackgroundColor(android.graphics.Color.BLACK)
+                setBackgroundColor(android.graphics.Color.parseColor("#07070B"))
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -575,6 +610,24 @@ private fun SandboxedAdWebView(
                 // Strictly block silent APK / file downloads inside ad WebViews
                 setDownloadListener { _, _, _, _, _ -> }
                 webChromeClient = WebChromeClient()
+                var showedDarkFallback = false
+                fun loadDarkAdGateFallback(wv: WebView?) {
+                    if (wv == null || showedDarkFallback) return
+                    showedDarkFallback = true
+                    val assetHtml = runCatching {
+                        ctx.assets.open("adgate.html").bufferedReader().use { it.readText() }
+                    }.getOrNull() ?: return
+                    val cfgJson = org.json.JSONObject().apply {
+                        put("bannerHtml", fallbackBannerHtml)
+                        put("fallbackUrl", fallbackDirectUrl)
+                        put("timeoutMs", 3200)
+                    }.toString()
+                    val injected = assetHtml.replace(
+                        "</body>",
+                        "<script>window.MAQI_AD_CFG=$cfgJson;window.maqiInitAdGate(window.MAQI_AD_CFG);</script></body>"
+                    )
+                    wv.loadDataWithBaseURL("https://ads-sandbox.invalid/", injected, "text/html", "UTF-8", null)
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
@@ -596,6 +649,30 @@ private fun SandboxedAdWebView(
 
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         onPageFinished()
+                        if (!showedDarkFallback && view != null) {
+                            val finishedLower = finishedUrl?.lowercase().orEmpty()
+                            if (finishedLower == "about:blank") {
+                                loadDarkAdGateFallback(view)
+                                return
+                            }
+                            // Detect blank white sponsor redirects after JS settles and swap in dark adgate shell
+                            view.postDelayed({
+                                if (showedDarkFallback) return@postDelayed
+                                runCatching {
+                                    view.evaluateJavascript(
+                                        "(function(){var t=(document.body&&document.body.innerText||'').trim();var m=document.querySelectorAll('img,iframe,video,a,button').length;return t.length+':'+m;})()"
+                                    ) { raw ->
+                                        val cleaned = raw?.trim('"').orEmpty()
+                                        val parts = cleaned.split(":")
+                                        val textLen = parts.getOrNull(0)?.toIntOrNull() ?: 1
+                                        val mediaCount = parts.getOrNull(1)?.toIntOrNull() ?: 1
+                                        if (textLen < 3 && mediaCount == 0) {
+                                            loadDarkAdGateFallback(view)
+                                        }
+                                    }
+                                }
+                            }, 2800L)
+                        }
                     }
 
                     override fun onReceivedError(
@@ -617,7 +694,6 @@ private fun SandboxedAdWebView(
                         onMainFrameError(error?.url ?: url)
                     }
                 }
-                onWebViewCreated(this)
                 tag = url
                 loadUrl(url)
             }

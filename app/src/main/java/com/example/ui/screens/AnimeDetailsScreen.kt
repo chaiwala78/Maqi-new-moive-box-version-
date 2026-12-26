@@ -686,17 +686,12 @@ fun AnimeDetailsScreen(
                         ?.takeIf { it.isNotBlank() }
                         ?: "Watch ${anime.displayTitle} in full HD with multi-audio and subtitles."
                 }
-                com.example.ui.components.ExpandableText(
+                Text(
                     text = cleanDescription,
-                    collapsedMaxLines = 3,
-                    textColor = Color(0xFFD0D0D6),
-                    toggleColor = themeColor,
-                    fadeColor = Color(0xFF000000),
+                    color = Color(0xFFD0D0D6),
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                     fontFamily = MazzardFontFamily,
-                    expandLabel = "Show More ▾",
-                    collapseLabel = "Show Less ▴",
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 

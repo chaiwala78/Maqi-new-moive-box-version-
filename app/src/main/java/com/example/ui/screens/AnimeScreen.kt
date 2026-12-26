@@ -81,6 +81,7 @@ fun AnimeScreen(
     animeHeroItems: List<Anime> = emptyList(),
     tabbedAnimeRankings: Map<String, List<Anime>> = emptyMap(),
     animeCategories: Map<String, List<Anime>>,
+    animeFilterChips: List<com.example.data.moviebox.MobileCategoryFilterChip> = emptyList(),
     allAnimationList: List<Anime> = emptyList(),
     continueWatchingList: List<ContinueWatchingEntity>,
     watchlist: List<com.example.data.local.AnimeEntity> = emptyList(),
@@ -298,10 +299,6 @@ fun AnimeScreen(
 
                     val animeRankingOrder = remember(tabbedAnimeRankings) {
                         tabbedAnimeRankings.keys.toList().take(10)
-                    }
-
-                    val animeCategoryChips = remember {
-                        listOf("All", "Japanese Anime", "Animated Movies", "Donghua", "Hindi Dub", "Action", "Romance", "Fantasy", "Sci-Fi")
                     }
 
                     val visibleChunked = remember(resolvedAnimationList, visibleAnimationCount) {
@@ -608,16 +605,19 @@ fun AnimeScreen(
                         }
 
                         // ==========================================
-                        // 3. CATEGORIES QUICK STRIP
+                        // 3. CATEGORIES QUICK STRIP (Official MovieBox tabId=8 chips only)
                         // ==========================================
-                        item(key = "anime_categories_strip", contentType = "tab_categories") {
-                            TabCategoriesStrip(
-                                tabLabel = "Animation",
-                                genres = animeCategoryChips,
-                                onGenreClick = { picked ->
-                                    onSeeAllClick(picked, emptyList())
-                                }
-                            )
+                        if (animeFilterChips.isNotEmpty()) {
+                            item(key = "anime_categories_strip", contentType = "tab_categories") {
+                                TabCategoriesStrip(
+                                    tabLabel = "Animation",
+                                    genres = emptyList(),
+                                    officialFilterChips = animeFilterChips,
+                                    onGenreClick = { picked ->
+                                        onSeeAllClick(picked, emptyList())
+                                    }
+                                )
+                            }
                         }
 
                         // ==========================================
@@ -1710,153 +1710,19 @@ fun AnimeMovieGenreCardsSection(
 }
 
 /**
- * 3-Column Grid Poster Card for Animation endless scroll section
+ * 3-Column Grid Poster Card for Animation endless scroll section.
+ * Matches Home's endless grid card design 1:1 via [MaQiEndlessGridCard].
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AnimeGridPosterCard(
     anime: Anime,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val themeColor = LocalThemeColor.current
-    val onPosterPeek = LocalPosterPeekCallback.current
-    val triggerHaptic = rememberHapticFeedback()
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .captureContainerOrigin()
-            .combinedClickable(
-                onClick = {
-                    triggerHaptic()
-                    onClick()
-                },
-                onLongClick = {
-                    if (onPosterPeek != null) {
-                        triggerHaptic()
-                        onPosterPeek(anime)
-                    }
-                }
-            )
-            .maqiCardDepth(shape = RoundedCornerShape(12.dp), edgeStrength = 0.28f, sheenStrength = 0.10f)
-            .testTag("anime_grid_card_${anime.id}"),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.MaQiDesign.Card),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.68f)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-            ) {
-                AsyncImage(
-                    model = anime.coverImage.displayImage,
-                    contentDescription = anime.displayTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Top ambient shadow
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = 0.70f), Color.Transparent)
-                            )
-                        )
-                )
-
-                // Rating Glass Badge
-                val formattedRating = remember(anime.averageScore) {
-                    val s = anime.averageScore
-                    if (s != null && s > 0) String.format(java.util.Locale.US, "%.1f", s / 10f) else null
-                }
-                if (formattedRating != null) {
-                    Surface(
-                        color = Color(0xD90E0E12),
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.15f)),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(start = 6.dp, top = 6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "★",
-                                color = Color(0xFFFFD700),
-                                fontSize = 9.5.sp
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = formattedRating,
-                                color = Color.White,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = MazzardFontFamily
-                            )
-                        }
-                    }
-                }
-
-                // Bottom gradient for metadata
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
-                            )
-                        )
-                )
-
-                // Episode count or Movie format tag inside poster bottom
-                val isMovie = anime.status == "movie" || (anime.duration ?: 0) > 80
-                Surface(
-                    color = Color.Black.copy(alpha = 0.70f),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 6.dp, bottom = 6.dp)
-                ) {
-                    Text(
-                        text = if (isMovie) "MOVIE" else "EP ${anime.episodes}",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = MazzardFontFamily,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
-                    )
-                }
-            }
-
-            // Anime Title
-            if (LocalShowLabels.current) {
-                Text(
-                    text = anime.displayTitle,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = MazzardFontFamily,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 11.5.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                )
-            }
-        }
-    }
+    MaQiEndlessGridCard(
+        anime = anime,
+        onClick = onClick,
+        modifier = modifier,
+        testTagPrefix = "anime_grid_card"
+    )
 }

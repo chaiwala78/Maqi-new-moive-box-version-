@@ -54,7 +54,7 @@ class HlsDownloader(private val context: Context) {
         private const val MIN_STORAGE_RESERVE_BYTES = 50L * 1024L * 1024L // 50 MB
         private const val MAX_SEGMENT_RETRIES = 5
         private const val MAX_DIRECT_RECONNECTS = 5
-        private const val HLS_PARALLEL_WORKERS = 4 // Prevents CDN 429/503 throttling & socket resets
+        const val DEFAULT_HLS_PARALLEL_WORKERS = 4 // Prevents CDN 429/503 throttling & socket resets
         private const val PROGRESS_FILE_NAME = "progress.json"
         private const val META_FILE_NAME = "request_meta.json"
         private const val SUBTITLES_FILE_NAME = "subtitles.json"
@@ -108,6 +108,21 @@ class HlsDownloader(private val context: Context) {
         }
     }
 
+    private fun applySafeHeaders(
+        builder: Request.Builder,
+        headers: Map<String, String>,
+        skipRange: Boolean = true
+    ) {
+        headers.forEach { (rawKey, rawVal) ->
+            val key = rawKey.replace("\r", "").replace("\n", "").trim()
+            val value = rawVal.replace("\r", "").replace("\n", "").trim()
+            val lower = key.lowercase(Locale.US)
+            if (key.isBlank() || value.isBlank()) return@forEach
+            if (lower == "host" || lower == "content-length" || (skipRange && lower == "range")) return@forEach
+            builder.header(key, value)
+        }
+    }
+
     /**
      * Downloads a movie or episode according to user-selected quality and language.
      * Automatically detects whether the stream is a Direct MP4 or an HLS (.m3u8) playlist.
@@ -123,6 +138,7 @@ class HlsDownloader(private val context: Context) {
         headersJson: String = "",
         subtitlesJson: String = "",
         animeId: Int = 0,
+        parallelWorkers: Int = DEFAULT_HLS_PARALLEL_WORKERS,
         isPauseRequested: () -> Boolean = { false },
         onProgress: suspend (downloadedSegments: Int, totalSegments: Int, downloadedBytes: Long, totalBytes: Long, speedFormatted: String) -> Unit
     ): HlsDownloadResult = withContext(Dispatchers.IO) {
@@ -165,7 +181,11 @@ class HlsDownloader(private val context: Context) {
         }
 
         fun mergeDefaultHeaders(input: Map<String, String>): Map<String, String> = buildMap {
-            putAll(input)
+            input.forEach { (rawK, rawV) ->
+                val k = rawK.replace("\r", "").replace("\n", "").trim()
+                val v = rawV.replace("\r", "").replace("\n", "").trim()
+                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+            }
             if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
                 put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             }
@@ -195,8 +215,10 @@ class HlsDownloader(private val context: Context) {
                     val rest = resolvedPageUrl.removePrefix("moviebox://")
                     "tmdb://tv/$rest"
                 } else resolvedPageUrl
-                resolveFromTmdbUri(normalizedUri, animeTitle, seasonNumber, episodeNumber, targetQuality, targetLanguage)
-                    ?: throw StreamExtractionException("Unable to extract direct stream for $animeTitle.")
+                resolveFromTmdbUri(
+                    normalizedUri, animeTitle, seasonNumber, episodeNumber, targetQuality, targetLanguage,
+                    bypassCache = true
+                ) ?: throw StreamExtractionException("Unable to extract direct stream for $animeTitle.")
             }
             resolvedPageUrl.startsWith("http://", ignoreCase = true) || resolvedPageUrl.startsWith("https://", ignoreCase = true) -> {
                 val lower = resolvedPageUrl.lowercase()
@@ -220,7 +242,8 @@ class HlsDownloader(private val context: Context) {
                     seasonNumber,
                     episodeNumber,
                     targetQuality,
-                    targetLanguage
+                    targetLanguage,
+                    bypassCache = true
                 ) ?: throw StreamExtractionException("Unable to extract direct stream for $animeTitle.")
             }
             else -> throw StreamExtractionException("No valid stream URL available for download.")
@@ -231,7 +254,7 @@ class HlsDownloader(private val context: Context) {
             downloadOfflineSubtitles(downloadDir, extractResult.subtitleTracks, extractResult.headers)
         }
 
-        // 3. If initial stream is adaptive MPEG-DASH (.mpd), try resolving a direct MP4 from v1.5.1 H5/Web first
+        // 3. If initial stream is adaptive MPEG-DASH (.mpd), try resolving a direct MP4/HLS bypassing cache
         val isInitialDash = extractResult.url.contains(".mpd", ignoreCase = true) ||
             extractResult.streamLinks.firstOrNull { it.url == extractResult.url }?.type.equals("dash", ignoreCase = true)
         if (isInitialDash) {
@@ -252,7 +275,8 @@ class HlsDownloader(private val context: Context) {
                     episodeNumber,
                     targetQuality,
                     targetLanguage,
-                    excludeUrl = extractResult.url
+                    excludeUrl = extractResult.url,
+                    bypassCache = true
                 )
                 if (h5Fallback != null && !h5Fallback.url.contains(".mpd", ignoreCase = true)) {
                     extractResult = h5Fallback.copy(headers = mergeDefaultHeaders(h5Fallback.headers))
@@ -262,9 +286,76 @@ class HlsDownloader(private val context: Context) {
         if (extractResult.url.contains(".mpd", ignoreCase = true) ||
             extractResult.streamLinks.firstOrNull { it.url == extractResult.url }?.type.equals("dash", ignoreCase = true)
         ) {
-            throw StreamExtractionException(
-                "This title only provides an adaptive DASH stream, which isn't supported for offline download yet. Try online playback instead."
-            )
+            Log.d(TAG, "No MP4/HLS mirror available; downloading unencrypted DASH manifest: ${extractResult.url}")
+            return@withContext try {
+                val manifestXml = fetchString(extractResult.url, extractResult.headers)
+                OfflineDashHelper.downloadDash(
+                    context = context,
+                    manifestUrl = extractResult.url,
+                    manifestXml = manifestXml,
+                    headers = extractResult.headers,
+                    downloadDir = downloadDir,
+                    targetQuality = normalizedQuality,
+                    targetLanguage = targetLanguage,
+                    isPauseRequested = isPauseRequested,
+                    onProgress = onProgress
+                )
+            } catch (e: Exception) {
+                if (e is DownloadPausedException || e is kotlinx.coroutines.CancellationException || e is StorageFullException || e is StreamExtractionException) {
+                    throw e
+                }
+                val fallbackUri = when {
+                    resolvedPageUrl.startsWith("moviebox://", ignoreCase = true) ->
+                        "tmdb://tv/${resolvedPageUrl.removePrefix("moviebox://")}"
+                    resolvedPageUrl.startsWith("tmdb://", ignoreCase = true) ->
+                        resolvedPageUrl
+                    animeId > 0 ->
+                        "tmdb://tv/$animeId/$seasonNumber/$episodeNumber"
+                    else -> ""
+                }
+                val msg = e.message?.lowercase().orEmpty()
+                if (fallbackUri.isNotBlank() && (msg.contains("401") || msg.contains("403") || msg.contains("410") || msg.contains("404"))) {
+                    Log.w(TAG, "DASH manifest/cookie expired (${e.message}), re-extracting fresh link from $fallbackUri")
+                    val fresh = resolveFromTmdbUri(
+                        fallbackUri,
+                        animeTitle,
+                        seasonNumber,
+                        episodeNumber,
+                        targetQuality,
+                        targetLanguage,
+                        bypassCache = true,
+                        allowDashFallback = true
+                    ) ?: throw e
+                    val freshHeaders = mergeDefaultHeaders(fresh.headers)
+                    saveRequestMeta(metaFile, fallbackUri, fresh.url, freshHeaders, fresh.subtitleTracks)
+                    if (fresh.url.contains(".mpd", ignoreCase = true)) {
+                        val freshXml = fetchString(fresh.url, freshHeaders)
+                        OfflineDashHelper.downloadDash(
+                            context = context,
+                            manifestUrl = fresh.url,
+                            manifestXml = freshXml,
+                            headers = freshHeaders,
+                            downloadDir = downloadDir,
+                            targetQuality = normalizedQuality,
+                            targetLanguage = targetLanguage,
+                            isPauseRequested = isPauseRequested,
+                            onProgress = onProgress
+                        )
+                    } else {
+                        downloadDirectMp4WithResume(
+                            streamUrl = fresh.url,
+                            headers = freshHeaders,
+                            downloadDir = downloadDir,
+                            qualityTag = normalizedQuality,
+                            languageTag = targetLanguage,
+                            isPauseRequested = isPauseRequested,
+                            onProgress = onProgress
+                        )
+                    }
+                } else {
+                    throw e
+                }
+            }
         }
 
         // 4. Determine whether stream is Direct MP4 or HLS (.m3u8)
@@ -301,8 +392,12 @@ class HlsDownloader(private val context: Context) {
                         episodeNumber,
                         targetQuality,
                         targetLanguage,
-                        excludeUrl = extractResult.url
+                        excludeUrl = extractResult.url,
+                        bypassCache = true
                     ) ?: throw e
+                    if (fresh.url.contains(".mpd", ignoreCase = true)) {
+                        throw StreamExtractionException("Fresh download mirror unavailable (adaptive stream only).")
+                    }
                     extractResult = fresh.copy(headers = mergeDefaultHeaders(fresh.headers))
                     saveRequestMeta(metaFile, fallbackUri, extractResult.url, extractResult.headers, extractResult.subtitleTracks)
                     downloadDirectMp4WithResume(
@@ -381,7 +476,7 @@ class HlsDownloader(private val context: Context) {
         val currentSpeedRef = java.util.concurrent.atomic.AtomicReference("0.0 MB/s")
         val lastProgressSaveTime = java.util.concurrent.atomic.AtomicLong(0L)
         val progressMutex = kotlinx.coroutines.sync.Mutex()
-        val hlsSemaphore = kotlinx.coroutines.sync.Semaphore(HLS_PARALLEL_WORKERS)
+        val hlsSemaphore = kotlinx.coroutines.sync.Semaphore(parallelWorkers.coerceIn(1, DEFAULT_HLS_PARALLEL_WORKERS))
 
         suspend fun downloadSegmentsParallel(
             urls: List<String>,
@@ -579,9 +674,9 @@ class HlsDownloader(private val context: Context) {
 
             var existingBytes = if (partFile.exists() && partFile.isFile) partFile.length() else 0L
             val reqBuilder = Request.Builder().url(streamUrl)
-            headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
+            applySafeHeaders(reqBuilder, headers)
             if (existingBytes > 0L) {
-                reqBuilder.addHeader("Range", "bytes=$existingBytes-")
+                reqBuilder.header("Range", "bytes=$existingBytes-")
             }
 
             try {
@@ -742,7 +837,9 @@ class HlsDownloader(private val context: Context) {
         episodeNumber: Int,
         targetQuality: String,
         targetLanguage: String,
-        excludeUrl: String = ""
+        excludeUrl: String = "",
+        bypassCache: Boolean = false,
+        allowDashFallback: Boolean = false
     ): ExtractResult? {
         val cleaned = tmdbUri.removePrefix("tmdb://")
         val pathPart = cleaned.substringBefore("?")
@@ -803,7 +900,9 @@ class HlsDownloader(private val context: Context) {
             )
         } ?: return null
 
-        val rawPool = (extracted.downloadLinks + extracted.streamLinks).distinctBy { it.url }
+        val allPool = (extracted.downloadLinks + extracted.streamLinks).distinctBy { it.url }
+        val nonDashPool = allPool.filter { !it.type.equals("dash", ignoreCase = true) && !it.url.contains(".mpd", ignoreCase = true) }
+        val rawPool = if (allowDashFallback) nonDashPool.ifEmpty { allPool } else nonDashPool
         val candidatePool = if (excludeUrl.isNotBlank()) {
             rawPool.filter { it.url != excludeUrl }.ifEmpty { rawPool }
         } else {
@@ -825,6 +924,8 @@ class HlsDownloader(private val context: Context) {
                 headers = matchingLink.headers.ifEmpty { extracted.headers },
                 subtitleTracks = matchingLink.subtitles.ifEmpty { extracted.subtitleTracks }
             )
+        } else if (!allowDashFallback && extracted.url.contains(".mpd", ignoreCase = true)) {
+            null
         } else {
             extracted
         }
@@ -852,14 +953,18 @@ class HlsDownloader(private val context: Context) {
             return true
         }
         return try {
-            val reqBuilder = Request.Builder().url(url).addHeader("Range", "bytes=0-128")
-            headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val reqBuilder = Request.Builder().url(url).header("Range", "bytes=0-255")
+            applySafeHeaders(reqBuilder, headers, skipRange = true)
+            executeWithDnsFallback(reqBuilder.build()).use { resp ->
                 val ct = resp.header("Content-Type")?.lowercase().orEmpty()
                 if (ct.contains("mpegurl") || ct.contains("m3u8")) return true
                 if (ct.contains("video/") || ct.contains("octet-stream") || ct.contains("matroska")) return false
-                val peek = resp.body?.string().orEmpty()
-                peek.trimStart().startsWith("#EXTM3U")
+                val bytes = resp.body?.source()?.let { src ->
+                    val chunk = ByteArray(256)
+                    val read = src.read(chunk)
+                    if (read > 0) chunk.copyOf(read) else ByteArray(0)
+                } ?: ByteArray(0)
+                String(bytes, Charsets.UTF_8).trimStart().startsWith("#EXTM3U")
             }
         } catch (_: Exception) {
             false
@@ -879,8 +984,8 @@ class HlsDownloader(private val context: Context) {
                 val localSubFile = File(downloadDir, "sub_${idx}_$safeLang.$ext")
                 if (!localSubFile.exists() || localSubFile.length() == 0L) {
                     val reqBuilder = Request.Builder().url(sub.url)
-                    headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    applySafeHeaders(reqBuilder, headers)
+                    executeWithDnsFallback(reqBuilder.build()).use { resp ->
                         if (resp.isSuccessful) {
                             val content = resp.body?.bytes()
                             if (content != null && content.isNotEmpty()) {
@@ -1060,9 +1165,7 @@ class HlsDownloader(private val context: Context) {
             }
             try {
                 val requestBuilder = Request.Builder().url(url)
-                headers.forEach { (key, value) ->
-                    requestBuilder.addHeader(key, value)
-                }
+                applySafeHeaders(requestBuilder, headers)
 
                 executeWithDnsFallback(requestBuilder.build()).use { response ->
                     if (!response.isSuccessful) {
@@ -1115,9 +1218,7 @@ class HlsDownloader(private val context: Context) {
 
     private fun fetchString(url: String, headers: Map<String, String>): String {
         val requestBuilder = Request.Builder().url(url)
-        headers.forEach { (key, value) ->
-            requestBuilder.addHeader(key, value)
-        }
+        applySafeHeaders(requestBuilder, headers)
         executeWithDnsFallback(requestBuilder.build()).use { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} fetching from $url")

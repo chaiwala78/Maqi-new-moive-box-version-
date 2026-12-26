@@ -247,10 +247,7 @@ fun MediaPlayerScreen(
 
         val matchingOfflineDownload = if (isSwitchedDub) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             dbDownloads.firstOrNull { dl ->
-                val isDone = dl.state.equals("COMPLETED", ignoreCase = true) || dl.state.equals("DONE", ignoreCase = true)
-                val validFile = isDone &&
-                    dl.localM3u8Path.isNotBlank() &&
-                    java.io.File(dl.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
+                val validFile = com.example.data.downloader.OfflineDashHelper.isValidOfflineDownload(dl)
                 if (!validFile) return@firstOrNull false
 
                 val idMatches = (rawId > 0 && dl.animeId == rawId) ||
@@ -295,7 +292,11 @@ fun MediaPlayerScreen(
                 list
             }
 
-            val isM3u8 = dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true)
+            val offlineType = when {
+                com.example.data.downloader.OfflineDashHelper.isDashMarkerPath(dl.localM3u8Path) -> "dash"
+                dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true) -> "hls"
+                else -> "mp4"
+            }
             isPlayingOffline = true
             directExtractResult = ExtractResult(
                 url = localUriStr,
@@ -308,7 +309,7 @@ fun MediaPlayerScreen(
                         name = "Offline (${dl.quality})",
                         quality = dl.quality,
                         url = localUriStr,
-                        type = if (isM3u8) "hls" else "mp4",
+                        type = offlineType,
                         audio = dl.language,
                         headers = emptyMap(),
                         subtitles = offlineSubtitles

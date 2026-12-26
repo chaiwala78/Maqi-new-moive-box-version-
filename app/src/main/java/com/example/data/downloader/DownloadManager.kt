@@ -70,6 +70,11 @@ object DownloadManager {
     private const val TAG = "DownloadDebug"
     private const val QUEUE_FILE_NAME = "active_queue.json"
     private const val NETWORK_LOST_DEBOUNCE_MS = 4000L
+    private const val DOWNLOAD_PREFS_NAME = "maqi_download_prefs"
+    private const val KEY_PARALLEL_UNLOCK_UNTIL = "parallel_unlock_until_ms"
+    private const val KEY_PARALLEL_ENABLED = "parallel_enabled"
+    const val PARALLEL_UNLOCK_DURATION_MS = 24L * 60L * 60L * 1000L
+    const val MAX_PARALLEL_LIMIT = 3
 
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -101,8 +106,105 @@ object DownloadManager {
     @Volatile
     private var isQueueRestored = false
 
+    @Volatile
+    private var isParallelPrefsInitialized = false
+
     private val _queueRestored = MutableStateFlow(false)
     val queueRestored: StateFlow<Boolean> = _queueRestored.asStateFlow()
+
+    private val _parallelUnlockUntilMs = MutableStateFlow(0L)
+    val parallelUnlockUntilMs: StateFlow<Long> = _parallelUnlockUntilMs.asStateFlow()
+
+    private val _parallelEnabled = MutableStateFlow(false)
+    val parallelEnabled: StateFlow<Boolean> = _parallelEnabled.asStateFlow()
+
+    fun initParallelPrefs(context: Context) {
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        if (isParallelPrefsInitialized) {
+            if (_parallelEnabled.value && now >= _parallelUnlockUntilMs.value) {
+                _parallelUnlockUntilMs.value = 0L
+                _parallelEnabled.value = false
+                appCtx.getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_PARALLEL_UNLOCK_UNTIL, 0L)
+                    .putBoolean(KEY_PARALLEL_ENABLED, false)
+                    .apply()
+            }
+            return
+        }
+        synchronized(this) {
+            if (isParallelPrefsInitialized) return
+            val prefs = appCtx.getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+            val unlockUntil = prefs.getLong(KEY_PARALLEL_UNLOCK_UNTIL, 0L)
+            val enabled = prefs.getBoolean(KEY_PARALLEL_ENABLED, false)
+            val isStillValid = now < unlockUntil
+            _parallelUnlockUntilMs.value = if (isStillValid) unlockUntil else 0L
+            _parallelEnabled.value = isStillValid && enabled
+            if (!isStillValid && (unlockUntil > 0L || enabled)) {
+                prefs.edit()
+                    .putLong(KEY_PARALLEL_UNLOCK_UNTIL, 0L)
+                    .putBoolean(KEY_PARALLEL_ENABLED, false)
+                    .apply()
+            }
+            isParallelPrefsInitialized = true
+        }
+    }
+
+    fun isParallelUnlocked(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        initParallelPrefs(context)
+        return nowMs < _parallelUnlockUntilMs.value
+    }
+
+    fun getMaxConcurrentDownloads(context: Context): Int {
+        initParallelPrefs(context)
+        return if (System.currentTimeMillis() < _parallelUnlockUntilMs.value && _parallelEnabled.value) {
+            MAX_PARALLEL_LIMIT
+        } else {
+            1
+        }
+    }
+
+    fun remainingParallelUnlockHours(context: Context, nowMs: Long = System.currentTimeMillis()): Int {
+        initParallelPrefs(context)
+        val remainingMs = (_parallelUnlockUntilMs.value - nowMs).coerceAtLeast(0L)
+        if (remainingMs <= 0L) return 0
+        return ((remainingMs + 3_599_999L) / 3_600_000L).toInt().coerceAtLeast(1)
+    }
+
+    fun grantParallelUnlock(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val appCtx = context.applicationContext
+        val unlockUntil = nowMs + PARALLEL_UNLOCK_DURATION_MS
+        synchronized(this) {
+            isParallelPrefsInitialized = true
+            _parallelUnlockUntilMs.value = unlockUntil
+            _parallelEnabled.value = true
+            appCtx.getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_PARALLEL_UNLOCK_UNTIL, unlockUntil)
+                .putBoolean(KEY_PARALLEL_ENABLED, true)
+                .apply()
+        }
+        Log.d(TAG, "3x parallel downloads unlocked until $unlockUntil (24h)")
+        if (peekQueuedCount() > 0) {
+            triggerQueueDispatch(appCtx)
+        }
+    }
+
+    fun setParallelEnabled(context: Context, enabled: Boolean) {
+        val appCtx = context.applicationContext
+        initParallelPrefs(context)
+        val canEnable = enabled && System.currentTimeMillis() < _parallelUnlockUntilMs.value
+        _parallelEnabled.value = canEnable
+        appCtx.getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PARALLEL_ENABLED, canEnable)
+            .apply()
+        Log.d(TAG, "3x parallel downloads toggled: enabled=$canEnable")
+        if (canEnable && peekQueuedCount() > 0) {
+            triggerQueueDispatch(appCtx)
+        }
+    }
 
     fun generateDownloadId(
         animeId: Int,
@@ -149,6 +251,7 @@ object DownloadManager {
      */
     fun restorePersistedDownloads(context: Context) {
         val appCtx = context.applicationContext
+        initParallelPrefs(appCtx)
         initNetworkMonitor(appCtx)
         if (isQueueRestored) return
         isQueueRestored = true
@@ -284,10 +387,10 @@ object DownloadManager {
      * - Automatically resumes network-paused downloads the moment internet comes back!
      */
     fun initNetworkMonitor(context: Context) {
+        val appCtx = context.applicationContext
+        initParallelPrefs(appCtx)
         if (isNetworkMonitoringInitialized) return
         isNetworkMonitoringInitialized = true
-
-        val appCtx = context.applicationContext
         try {
             val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -602,12 +705,15 @@ object DownloadManager {
             return
         }
 
+        val shouldRefreshUrl = item.state == DownloadState.FAILED
         updateProgress(downloadId) {
             it.copy(
                 state = DownloadState.QUEUED,
                 errorTitle = null,
                 errorMessage = null,
-                speedFormatted = "Queued"
+                speedFormatted = if (shouldRefreshUrl) "Refreshing link..." else "Queued",
+                directStreamUrl = if (shouldRefreshUrl) "" else it.directStreamUrl,
+                headersJson = if (shouldRefreshUrl) "" else it.headersJson
             )
         }
         synchronized(pendingQueueIds) {
@@ -616,6 +722,94 @@ object DownloadManager {
         }
         persistQueue(appCtx)
         triggerQueueDispatch(appCtx)
+    }
+
+    /**
+     * Pauses every active/queued download belonging to a single series atomically so queued
+     * episodes never start while sibling active jobs are being paused.
+     */
+    fun pauseAllForSeries(context: Context, animeId: Int): Int {
+        val appCtx = context.applicationContext
+        val targets = _activeDownloads.value.values.filter {
+            it.animeId == animeId && (
+                it.state == DownloadState.DOWNLOADING ||
+                    it.state == DownloadState.EXTRACTING ||
+                    it.state == DownloadState.QUEUED
+                )
+        }
+        if (targets.isEmpty()) return 0
+
+        // 1. Pull queued items out FIRST so DownloadService won't dispatch them mid-pause
+        val updatedMap = _activeDownloads.value.toMutableMap()
+        val runningIds = mutableListOf<String>()
+        targets.forEach { item ->
+            autoPausedByNetworkIds.remove(item.id)
+            removeFromPendingQueue(item.id)
+            if (item.state == DownloadState.DOWNLOADING || item.state == DownloadState.EXTRACTING) {
+                runningIds.add(item.id)
+            }
+            updatedMap[item.id] = item.copy(state = DownloadState.PAUSED, speedFormatted = "Paused")
+        }
+        _activeDownloads.value = updatedMap
+
+        // 2. Signal DownloadService to stop running jobs for this series
+        runningIds.forEach { id ->
+            val intent = Intent(appCtx, DownloadService::class.java).apply {
+                action = DownloadService.ACTION_PAUSE_DOWNLOAD
+                putExtra(DownloadService.EXTRA_DOWNLOAD_ID, id)
+            }
+            try {
+                appCtx.startService(intent)
+            } catch (_: Exception) {}
+        }
+
+        persistQueue(appCtx)
+        managerScope.launch {
+            val dao = AnimeDatabase.getDatabase(appCtx).animeDao()
+            targets.forEach { item ->
+                try {
+                    dao.updateDownloadState(item.id, "PAUSED")
+                } catch (_: Exception) {}
+            }
+        }
+        return targets.size
+    }
+
+    /**
+     * Re-queues every paused or failed download belonging to a single series in episode order
+     * with a single foreground service dispatch.
+     */
+    fun resumeAllForSeries(context: Context, animeId: Int): Int {
+        val appCtx = context.applicationContext
+        initNetworkMonitor(appCtx)
+        val targets = _activeDownloads.value.values
+            .filter {
+                it.animeId == animeId && (it.state == DownloadState.PAUSED || it.state == DownloadState.FAILED)
+            }
+            .sortedWith(compareBy<DownloadProgress> { it.seasonNumber }.thenBy { it.episodeNumber })
+        if (targets.isEmpty()) return 0
+
+        val updatedMap = _activeDownloads.value.toMutableMap()
+        targets.forEach { item ->
+            autoPausedByNetworkIds.remove(item.id)
+            val shouldRefreshUrl = item.state == DownloadState.FAILED
+            updatedMap[item.id] = item.copy(
+                state = DownloadState.QUEUED,
+                errorTitle = null,
+                errorMessage = null,
+                speedFormatted = if (shouldRefreshUrl) "Refreshing link..." else "Queued",
+                directStreamUrl = if (shouldRefreshUrl) "" else item.directStreamUrl,
+                headersJson = if (shouldRefreshUrl) "" else item.headersJson
+            )
+            synchronized(pendingQueueIds) {
+                pendingQueueIds.remove(item.id)
+                pendingQueueIds.add(item.id)
+            }
+        }
+        _activeDownloads.value = updatedMap
+        persistQueue(appCtx)
+        triggerQueueDispatch(appCtx)
+        return targets.size
     }
 
     /**
@@ -636,7 +830,9 @@ object DownloadManager {
                 state = DownloadState.QUEUED,
                 errorTitle = null,
                 errorMessage = null,
-                speedFormatted = "Queued"
+                speedFormatted = "Refreshing link...",
+                directStreamUrl = "",
+                headersJson = ""
             )
             synchronized(pendingQueueIds) {
                 pendingQueueIds.remove(item.id)

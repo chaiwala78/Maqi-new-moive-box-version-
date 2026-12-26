@@ -1,11 +1,17 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -717,6 +723,100 @@ fun LanguageCatalogPosterCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+/**
+ * Shared 3-column Endless Grid poster card used across both Home ("More to Watch")
+ * and Anime ("All Animation") so card geometry, border, rating badge, and labels match 1:1.
+ * Also preserves smooth poster-to-details origin capture and long-press peek modal.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MaQiEndlessGridCard(
+    anime: Anime,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTagPrefix: String = "home_cat_card"
+) {
+    val onPosterPeek = LocalPosterPeekCallback.current
+    val triggerHaptic = rememberHapticFeedback()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 450f),
+        label = "endless_card_scale"
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .captureContainerOrigin()
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    triggerHaptic()
+                    onClick()
+                },
+                onLongClick = {
+                    if (onPosterPeek != null) {
+                        triggerHaptic()
+                        onPosterPeek(anime)
+                    }
+                }
+            )
+            .testTag("${testTagPrefix}_${anime.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF17171D))
+                .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+        ) {
+            AsyncImage(
+                model = anime.coverImage.displayImage,
+                contentDescription = anime.displayTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            anime.averageScore?.takeIf { it > 0 }?.let { score ->
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                ) {
+                    Text(
+                        text = "★ ${String.format(Locale.US, "%.1f", score / 10.0)}",
+                        color = Color(0xFFFFD54F),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+        if (LocalShowLabels.current) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = anime.displayTitle,
+                color = PureWhite,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = MazzardFontFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

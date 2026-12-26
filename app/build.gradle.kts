@@ -14,12 +14,13 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
-val appVersionCode = 8
+val appVersionCode = 7
 val appVersionName = "1.6"
 
 android {
   namespace = "com.example"
   compileSdk = 35
+  ndkVersion = "27.2.12479018"
 
   defaultConfig {
     applicationId = "com.maqi.app"
@@ -86,6 +87,12 @@ android {
     compose = true
     buildConfig = true
     resValues = true
+  }
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+      version = "3.22.1"
+    }
   }
   lint {
     abortOnError = false

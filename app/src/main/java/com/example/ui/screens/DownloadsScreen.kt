@@ -31,14 +31,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,6 +70,7 @@ import com.example.ui.components.AppErrorCategory
 import com.example.ui.components.AppErrorFormatter
 import com.example.ui.components.AppErrorInfo
 import com.example.ui.components.DownloadWatchStatus
+import com.example.ui.components.MaQiAdUnlockDialog
 import com.example.ui.components.MaQiAshDisintegrationBox
 import com.example.ui.components.MaQiErrorDialog
 import com.example.ui.components.MaQiToaster
@@ -100,14 +104,8 @@ private fun formatBytesSize(bytes: Long): String {
     }
 }
 
-private fun isValidDownloadedEntity(entity: DownloadedEpisodeEntity): Boolean {
-    if (!entity.state.equals("COMPLETED", ignoreCase = true)) return false
-    if (entity.localM3u8Path.isBlank()) return false
-    val f = File(entity.localM3u8Path)
-    if (!f.exists() || !f.isFile) return false
-    val actualBytes = if (entity.totalBytes > 0L) entity.totalBytes else f.length()
-    return actualBytes >= 100 * 1024L
-}
+private fun isValidDownloadedEntity(entity: DownloadedEpisodeEntity): Boolean =
+    com.example.data.downloader.OfflineDashHelper.isValidOfflineDownload(entity)
 
 private fun isFullMovieTitle(epTitle: String): Boolean =
     epTitle.equals("Full Movie", ignoreCase = true)
@@ -170,9 +168,18 @@ fun DownloadsScreen(
     val continueWatchingList by animeDao.getContinueWatchingList().collectAsState(initial = emptyList())
     val activeDownloadsMap by DownloadManager.activeDownloads.collectAsState()
     val isQueueRestored by DownloadManager.queueRestored.collectAsState()
+    val parallelUnlockUntilMs by DownloadManager.parallelUnlockUntilMs.collectAsState()
+    val parallelEnabled by DownloadManager.parallelEnabled.collectAsState()
 
     LaunchedEffect(Unit) {
+        DownloadManager.initParallelPrefs(context)
         DownloadManager.restorePersistedDownloads(context)
+    }
+
+    val isParallelUnlocked = parallelUnlockUntilMs > System.currentTimeMillis()
+    val isParallelActive = isParallelUnlocked && parallelEnabled
+    val parallelHoursLeft = remember(parallelUnlockUntilMs) {
+        DownloadManager.remainingParallelUnlockHours(context)
     }
 
     LaunchedEffect(allDbDownloads, isQueueRestored) {
@@ -248,6 +255,20 @@ fun DownloadsScreen(
     var showManageMenu by remember { mutableStateOf(false) }
     var disintegratingDownloadId by remember { mutableStateOf<String?>(null) }
     var selectedFailedDownload by remember { mutableStateOf<DownloadProgress?>(null) }
+    var showParallelAdDialog by remember { mutableStateOf(false) }
+
+    val handleParallelToggle: () -> Unit = {
+        if (!DownloadManager.isParallelUnlocked(context)) {
+            showParallelAdDialog = true
+        } else {
+            val nextEnabled = !parallelEnabled
+            DownloadManager.setParallelEnabled(context, nextEnabled)
+            MaQiToaster.info(
+                if (nextEnabled) "3x Parallel Downloads enabled"
+                else "Switched to 1x queue"
+            )
+        }
+    }
 
     // Hoisted LazyListState preserves exact scroll position when returning from Series Details
     val mainListState = rememberLazyListState()
@@ -610,16 +631,47 @@ fun DownloadsScreen(
                             }
                     }
 
+                    val runningCount = remember(seriesActive) {
+                        seriesActive.count {
+                            it.state == DownloadState.DOWNLOADING ||
+                                it.state == DownloadState.EXTRACTING ||
+                                it.state == DownloadState.QUEUED
+                        }
+                    }
+                    val pausedOrFailedCount = remember(seriesActive) {
+                        seriesActive.count {
+                            it.state == DownloadState.PAUSED || it.state == DownloadState.FAILED
+                        }
+                    }
+
                     SeriesDownloadDetailsScreen(
                         title = seriesTitle,
                         posterUrl = seriesThumb,
                         completedCount = seriesCompleted.size,
                         activeCount = seriesActive.size,
+                        runningCount = runningCount,
+                        pausedOrFailedCount = pausedOrFailedCount,
                         seasonEntries = seasonEntries,
                         continueWatchingList = continueWatchingList,
                         disintegratingDownloadId = disintegratingDownloadId,
                         themeColor = themeColor,
                         bottomPaddingDp = if (showBackButton) 28 else 104,
+                        isParallelUnlocked = isParallelUnlocked,
+                        isParallelEnabled = isParallelActive,
+                        parallelHoursLeft = parallelHoursLeft,
+                        onParallelToggle = handleParallelToggle,
+                        onPauseAll = {
+                            val count = DownloadManager.pauseAllForSeries(context, currentSeriesId)
+                            if (count > 0) {
+                                MaQiToaster.info("Paused $count ${if (count == 1) "download" else "downloads"}")
+                            }
+                        },
+                        onResumeAll = {
+                            val count = DownloadManager.resumeAllForSeries(context, currentSeriesId)
+                            if (count > 0) {
+                                MaQiToaster.info("Resuming $count ${if (count == 1) "download" else "downloads"}")
+                            }
+                        },
                         onBack = { selectedSeriesId = null },
                         onPlayCompleted = { entity ->
                             if (isValidDownloadedEntity(entity)) {
@@ -801,6 +853,24 @@ fun DownloadsScreen(
                 }
             )
         }
+
+        // 24h 3x Parallel Downloads Unlock Ad Dialog
+        if (showParallelAdDialog) {
+            MaQiAdUnlockDialog(
+                onUnlocked = {
+                    showParallelAdDialog = false
+                    DownloadManager.grantParallelUnlock(context)
+                    MaQiToaster.success("3x Parallel Downloads unlocked for 24h!")
+                },
+                onDismiss = { showParallelAdDialog = false },
+                titleOverride = "Unlock 3x Parallel Downloads",
+                badgeOverride = "24 Hours • Up to 3 at Once",
+                messageOverride = "View one quick sponsor page to download up to 3 episodes or movies simultaneously for 24 hours.",
+                ctaLabelOverride = "Unlock 3x Downloads",
+                subtitleOverride = "Sandboxed view • 3x downloads for 24h after unlock",
+                grantGlobalPass = false
+            )
+        }
     }
 }
 
@@ -829,6 +899,267 @@ private fun DownloadsSectionHeading(
             fontWeight = FontWeight.Medium,
             fontFamily = MazzardFontFamily
         )
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SeriesDownloadOptionsSheet(
+    title: String,
+    runningCount: Int,
+    pausedOrFailedCount: Int,
+    isParallelUnlocked: Boolean,
+    isParallelEnabled: Boolean,
+    hoursLeft: Int,
+    themeColor: Color,
+    onDismiss: () -> Unit,
+    onPauseAll: () -> Unit,
+    onResumeAll: () -> Unit,
+    onParallelToggle: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val shouldPause = runningCount > 0
+    val actionCount = if (shouldPause) runningCount else pausedOrFailedCount
+    val epWord = if (actionCount == 1) "episode" else "episodes"
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaQiDesign.Surface,
+        scrimColor = MaQiDesign.Scrim,
+        dragHandle = { com.example.ui.theme.MaQiSheetDragHandle() },
+        shape = MaQiDesign.SheetShape
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+                Text(
+                    text = "Download Options",
+                    color = PureWhite,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = MazzardFontFamily
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = title,
+                    color = LightGreyText.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
+                    fontFamily = MazzardFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            // 1. Pause All / Resume All
+            if (actionCount > 0) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressScaleEffect(0.98f)
+                        .clip(MaQiDesign.CardShape)
+                        .clickable {
+                            onDismiss()
+                            if (shouldPause) onPauseAll() else onResumeAll()
+                        },
+                    shape = MaQiDesign.CardShape,
+                    color = MaQiDesign.Card,
+                    border = BorderStroke(0.8.dp, MaQiDesign.Border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaQiDesign.CardElevated),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (shouldPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = PureWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (shouldPause) "Pause All" else "Resume All",
+                                color = PureWhite,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = MazzardFontFamily
+                            )
+                            Text(
+                                text = if (shouldPause) {
+                                    "Pause $actionCount active $epWord"
+                                } else {
+                                    "Resume $actionCount paused $epWord"
+                                },
+                                color = LightGreyText.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Multiple Downloads (3x Parallel • 24h ad unlock)
+            val parallelSubtitle = when {
+                isParallelUnlocked && isParallelEnabled && hoursLeft > 0 ->
+                    "Active • ${hoursLeft}h remaining"
+                isParallelUnlocked && isParallelEnabled ->
+                    "Active • Up to 3 episodes at once"
+                isParallelUnlocked ->
+                    "1x queue • Tap to turn on 3x (${hoursLeft}h left)"
+                else ->
+                    "Watch 1 quick ad to unlock for 24h"
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pressScaleEffect(0.98f)
+                    .clip(MaQiDesign.CardShape)
+                    .clickable {
+                        if (!isParallelUnlocked) {
+                            onDismiss()
+                        }
+                        onParallelToggle()
+                    },
+                shape = MaQiDesign.CardShape,
+                color = if (isParallelUnlocked && isParallelEnabled) {
+                    themeColor.copy(alpha = 0.10f)
+                } else {
+                    MaQiDesign.Card
+                },
+                border = BorderStroke(
+                    0.8.dp,
+                    if (isParallelUnlocked && isParallelEnabled) {
+                        themeColor.copy(alpha = 0.45f)
+                    } else {
+                        MaQiDesign.Border
+                    }
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isParallelUnlocked && isParallelEnabled) {
+                                    themeColor.copy(alpha = 0.18f)
+                                } else {
+                                    MaQiDesign.CardElevated
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isParallelUnlocked) Icons.Filled.Speed else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = if (isParallelUnlocked && isParallelEnabled) themeColor else PureWhite,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Download 3 at once",
+                            color = PureWhite,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = MazzardFontFamily
+                        )
+                        Text(
+                            text = parallelSubtitle,
+                            color = if (isParallelUnlocked && isParallelEnabled) {
+                                themeColor.copy(alpha = 0.9f)
+                            } else {
+                                LightGreyText.copy(alpha = 0.72f)
+                            },
+                            fontSize = 12.sp,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
+                    if (isParallelUnlocked) {
+                        Switch(
+                            checked = isParallelEnabled,
+                            onCheckedChange = { onParallelToggle() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = themeColor,
+                                uncheckedThumbColor = LightGreyText,
+                                uncheckedTrackColor = MaQiDesign.CardElevated,
+                                uncheckedBorderColor = MaQiDesign.BorderStrong
+                            )
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(themeColor.copy(alpha = 0.14f))
+                                .border(0.8.dp, themeColor.copy(alpha = 0.45f), CircleShape)
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "24h",
+                                color = themeColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Cancel (clean dismiss button matching MaQi style)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pressScaleEffect(0.98f)
+                    .clip(MaQiDesign.ButtonShape)
+                    .clickable(onClick = onDismiss),
+                shape = MaQiDesign.ButtonShape,
+                color = MaQiDesign.CardElevated,
+                border = BorderStroke(0.8.dp, MaQiDesign.Border)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = PureWhite.copy(alpha = 0.9f),
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = MazzardFontFamily
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1221,11 +1552,19 @@ private fun SeriesDownloadDetailsScreen(
     posterUrl: String?,
     completedCount: Int,
     activeCount: Int,
+    runningCount: Int,
+    pausedOrFailedCount: Int,
     seasonEntries: Map<Int, List<SeriesDetailEntry>>,
     continueWatchingList: List<ContinueWatchingEntity>,
     disintegratingDownloadId: String?,
     themeColor: Color,
     bottomPaddingDp: Int,
+    isParallelUnlocked: Boolean,
+    isParallelEnabled: Boolean,
+    parallelHoursLeft: Int,
+    onParallelToggle: () -> Unit,
+    onPauseAll: () -> Unit,
+    onResumeAll: () -> Unit,
     onBack: () -> Unit,
     onPlayCompleted: (DownloadedEpisodeEntity) -> Unit,
     onRequestDeleteCompleted: (DownloadedEpisodeEntity) -> Unit,
@@ -1235,6 +1574,8 @@ private fun SeriesDownloadDetailsScreen(
     onInspectError: (DownloadProgress) -> Unit,
     onCancelActive: (DownloadProgress) -> Unit
 ) {
+    var showOptionsSheet by remember { mutableStateOf(false) }
+
     val detailSubtitle = buildString {
         if (completedCount > 0) {
             append("$completedCount ${if (completedCount == 1) "episode" else "episodes"} on this device")
@@ -1250,11 +1591,11 @@ private fun SeriesDownloadDetailsScreen(
             .fillMaxSize()
             .systemBarsPadding()
     ) {
-        // Clean Details Header (Back + compact poster + Series Title + episode count)
+        // Clean Details Header (Back + compact poster + Series Title + episode count + Options icon)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+                .padding(start = 8.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -1298,6 +1639,41 @@ private fun SeriesDownloadDetailsScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (activeCount > 0) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .pressScaleEffect(0.94f)
+                        .clip(CircleShape)
+                        .background(
+                            if (isParallelUnlocked && isParallelEnabled) {
+                                themeColor.copy(alpha = 0.14f)
+                            } else {
+                                MaQiDesign.Card
+                            }
+                        )
+                        .border(
+                            0.8.dp,
+                            if (isParallelUnlocked && isParallelEnabled) {
+                                themeColor.copy(alpha = 0.48f)
+                            } else {
+                                MaQiDesign.Border
+                            },
+                            CircleShape
+                        )
+                        .clickable { showOptionsSheet = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Download options",
+                        tint = if (isParallelUnlocked && isParallelEnabled) themeColor else PureWhite.copy(alpha = 0.9f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
         }
 
@@ -1365,6 +1741,22 @@ private fun SeriesDownloadDetailsScreen(
                 }
             }
         }
+    }
+
+    if (showOptionsSheet && activeCount > 0) {
+        SeriesDownloadOptionsSheet(
+            title = title,
+            runningCount = runningCount,
+            pausedOrFailedCount = pausedOrFailedCount,
+            isParallelUnlocked = isParallelUnlocked,
+            isParallelEnabled = isParallelEnabled,
+            hoursLeft = parallelHoursLeft,
+            themeColor = themeColor,
+            onDismiss = { showOptionsSheet = false },
+            onPauseAll = onPauseAll,
+            onResumeAll = onResumeAll,
+            onParallelToggle = onParallelToggle
+        )
     }
 }
 
@@ -1835,7 +2227,11 @@ private fun OfflineVideoPlayerOverlay(
             }
         } catch (_: Exception) {}
 
-        val isM3u8 = download.localM3u8Path.endsWith(".m3u8", ignoreCase = true)
+        val offlineType = when {
+            com.example.data.downloader.OfflineDashHelper.isDashMarkerPath(download.localM3u8Path) -> "dash"
+            download.localM3u8Path.endsWith(".m3u8", ignoreCase = true) -> "hls"
+            else -> "mp4"
+        }
         com.example.data.extractor.ExtractResult(
             url = localUriStr,
             headers = emptyMap(),
@@ -1847,7 +2243,7 @@ private fun OfflineVideoPlayerOverlay(
                     name = "Offline (${download.quality})",
                     quality = download.quality,
                     url = localUriStr,
-                    type = if (isM3u8) "hls" else "mp4",
+                    type = offlineType,
                     audio = download.language,
                     headers = emptyMap(),
                     subtitles = offlineSubtitles

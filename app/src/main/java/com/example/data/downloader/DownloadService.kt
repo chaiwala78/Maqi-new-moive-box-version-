@@ -50,7 +50,6 @@ class DownloadService : Service() {
         const val ACTION_RESUME_DOWNLOAD = "com.example.downloader.RESUME"
         const val ACTION_CANCEL_DOWNLOAD = "com.example.downloader.CANCEL"
         const val ACTION_PROCESS_QUEUE = "com.example.downloader.PROCESS_QUEUE"
-        private const val MAX_CONCURRENT_DOWNLOADS = 1
 
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
         const val EXTRA_ANIME_ID = "extra_anime_id"
@@ -153,7 +152,8 @@ class DownloadService : Service() {
                 val subtitlesJson = intent.getStringExtra(EXTRA_SUBTITLES_JSON) ?: existing?.subtitlesJson ?: ""
 
                 pauseFlags[downloadId] = false
-                if (activeJobs.size >= MAX_CONCURRENT_DOWNLOADS) {
+                val maxConcurrent = DownloadManager.getMaxConcurrentDownloads(applicationContext)
+                if (activeJobs.size >= maxConcurrent) {
                     DownloadManager.updateProgress(downloadId) {
                         it.copy(state = DownloadState.QUEUED, speedFormatted = "Queued")
                     }
@@ -212,26 +212,24 @@ class DownloadService : Service() {
                     }
                     DownloadManager.persistQueue(applicationContext)
 
-                    if (activeJobs.isEmpty()) {
-                        // Immediately advance queue if more episodes are waiting
-                        if (DownloadManager.peekQueuedCount() > 0) {
-                            dispatchNextQueuedDownload()
-                        } else {
-                            releaseLocks()
-                            updateForegroundNotification(
-                                downloadId = downloadId,
-                                animeTitle = current.animeTitle,
-                                seasonNumber = current.seasonNumber,
-                                episodeNumber = current.episodeNumber,
-                                quality = current.quality,
-                                language = current.language,
-                                percent = current.progressPercent,
-                                speedFormatted = "Paused",
-                                isPaused = true
-                            )
-                            // Demote from foreground when all jobs are paused so Android doesn't hit FGS timeout
-                            detachForegroundSafely()
-                        }
+                    val maxConcurrent = DownloadManager.getMaxConcurrentDownloads(applicationContext)
+                    if (activeJobs.size < maxConcurrent && DownloadManager.peekQueuedCount() > 0) {
+                        dispatchNextQueuedDownload()
+                    } else if (activeJobs.isEmpty()) {
+                        releaseLocks()
+                        updateForegroundNotification(
+                            downloadId = downloadId,
+                            animeTitle = current.animeTitle,
+                            seasonNumber = current.seasonNumber,
+                            episodeNumber = current.episodeNumber,
+                            quality = current.quality,
+                            language = current.language,
+                            percent = current.progressPercent,
+                            speedFormatted = "Paused",
+                            isPaused = true
+                        )
+                        // Demote from foreground when all jobs are paused so Android doesn't hit FGS timeout
+                        detachForegroundSafely()
                     }
                 }
             }
@@ -244,13 +242,12 @@ class DownloadService : Service() {
                 // notifyService = false avoids recursive onStartCommand loop
                 DownloadManager.cancelDownload(applicationContext, downloadId, notifyService = false)
 
-                if (activeJobs.isEmpty()) {
-                    if (DownloadManager.peekQueuedCount() > 0) {
-                        dispatchNextQueuedDownload()
-                    } else {
-                        releaseLocks()
-                        stopForegroundCleanly()
-                    }
+                val maxConcurrent = DownloadManager.getMaxConcurrentDownloads(applicationContext)
+                if (activeJobs.size < maxConcurrent && DownloadManager.peekQueuedCount() > 0) {
+                    dispatchNextQueuedDownload()
+                } else if (activeJobs.isEmpty()) {
+                    releaseLocks()
+                    stopForegroundCleanly()
                 }
             }
         }
@@ -292,7 +289,8 @@ class DownloadService : Service() {
     @Synchronized
     private fun dispatchNextQueuedDownload() {
         var attemptedForegroundStartAndFailed = false
-        while (activeJobs.size < MAX_CONCURRENT_DOWNLOADS) {
+        val maxConcurrent = DownloadManager.getMaxConcurrentDownloads(applicationContext)
+        while (activeJobs.size < maxConcurrent) {
             val next = DownloadManager.popNextQueuedItem() ?: break
             if (activeJobs[next.id]?.isActive == true) continue
             pauseFlags[next.id] = false
@@ -388,6 +386,8 @@ class DownloadService : Service() {
             val db = AnimeDatabase.getDatabase(applicationContext)
 
             try {
+                val maxConcurrentNow = DownloadManager.getMaxConcurrentDownloads(applicationContext)
+                val workersPerDownload = if (maxConcurrentNow > 1) 2 else HlsDownloader.DEFAULT_HLS_PARALLEL_WORKERS
                 val downloader = HlsDownloader(applicationContext)
                 val result = downloader.downloadEpisode(
                     pageUrl = pageUrl,
@@ -400,6 +400,7 @@ class DownloadService : Service() {
                     headersJson = headersJson,
                     subtitlesJson = subtitlesJson,
                     animeId = animeId,
+                    parallelWorkers = workersPerDownload,
                     isPauseRequested = { pauseFlags[downloadId] == true },
                     onProgress = { downloadedSegments, totalSegments, bytes, totalBytes, speed ->
                         val percent = if (totalSegments > 0) (downloadedSegments * 100 / totalSegments).coerceIn(0, 99) else 0
@@ -534,7 +535,8 @@ class DownloadService : Service() {
                     activeJobs.remove(downloadId, currentJob)
                 }
                 // Immediately dispatch next queued episode with zero delay before stopping foreground service
-                if (activeJobs.size < MAX_CONCURRENT_DOWNLOADS && DownloadManager.peekQueuedCount() > 0) {
+                val maxConcurrent = DownloadManager.getMaxConcurrentDownloads(applicationContext)
+                if (activeJobs.size < maxConcurrent && DownloadManager.peekQueuedCount() > 0) {
                     dispatchNextQueuedDownload()
                 } else if (activeJobs.isEmpty()) {
                     releaseLocks()
@@ -719,6 +721,7 @@ class DownloadService : Service() {
         val queuedRemaining = DownloadManager.peekQueuedCount()
         val titleLine = when {
             isPaused -> animeTitle
+            activeCount > 1 && queuedRemaining > 0 -> "$animeTitle (+${activeCount - 1} active • $queuedRemaining queued)"
             queuedRemaining > 0 -> "$animeTitle ($queuedRemaining queued)"
             activeCount > 1 -> "$animeTitle (+${activeCount - 1} more)"
             else -> animeTitle

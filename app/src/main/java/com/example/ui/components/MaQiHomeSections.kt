@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,18 +56,22 @@ import com.example.ui.theme.*
 import java.util.Locale
 
 /**
- * Clean MovieBox-style text-underline category tab bar overlaid over the Hero Banner top gradient.
+ * Clean MovieBox-style text-underline category tab bar.
+ * Floats cleanly over the Hero Banner top gradient when at top (`backdropAlpha = 0f`),
+ * and transitions smoothly to a muted pinned dark bar as the user scrolls down.
  */
 @Composable
 fun HomeHeroTextTabBar(
     selectedCategory: HomeCategoryTab,
     onSelectCategory: (HomeCategoryTab) -> Unit,
     isFloatingOverHero: Boolean = true,
+    backdropAlpha: Float = if (isFloatingOverHero) 0f else 1f,
     modifier: Modifier = Modifier
 ) {
     val themeColor = LocalThemeColor.current
     val rowState = rememberLazyListState()
     val tabs = remember { HomeCategoryTab.entries }
+    val clampedAlpha = backdropAlpha.coerceIn(0f, 1f)
 
     LaunchedEffect(selectedCategory) {
         val idx = tabs.indexOf(selectedCategory)
@@ -75,58 +80,78 @@ fun HomeHeroTextTabBar(
         }
     }
 
-    LazyRow(
-        state = rowState,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(22.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(if (isFloatingOverHero) Color.Transparent else PureBlack)
-            .testTag("home_category_pill_bar")
-    ) {
-        items(tabs, key = { it.name }) { tab ->
-            val isSelected = tab == selectedCategory
-            val textColor by animateColorAsState(
-                targetValue = if (isSelected) PureWhite else PureWhite.copy(alpha = 0.62f),
-                animationSpec = tween(180),
-                label = "hero_tab_text_${tab.name}"
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF07070B).copy(alpha = (0.48f + 0.44f * clampedAlpha).coerceAtMost(0.92f)),
+                        Color(0xFF07070B).copy(alpha = 0.88f * clampedAlpha)
+                    )
+                )
             )
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelectCategory(tab) }
-                    .padding(vertical = 4.dp)
-                    .testTag("home_category_pill_${tab.name.lowercase()}")
-            ) {
-                Text(
-                    text = tab.label,
-                    color = textColor,
-                    fontSize = if (isSelected) 15.5.sp else 14.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    fontFamily = PlusJakartaSansFontFamily,
-                    style = TextStyle(
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.55f),
-                            offset = Offset(0f, 1f),
-                            blurRadius = 4f
-                        )
-                    ),
-                    maxLines = 1
+    ) {
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("home_category_pill_bar")
+        ) {
+            items(tabs, key = { it.name }) { tab ->
+                val isSelected = tab == selectedCategory
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) PureWhite else PureWhite.copy(alpha = 0.62f),
+                    animationSpec = tween(180),
+                    label = "hero_tab_text_${tab.name}"
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Box(
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .width(if (isSelected) 18.dp else 0.dp)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) themeColor else Color.Transparent)
-                )
+                        .minimumInteractiveComponentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelectCategory(tab) }
+                        .padding(vertical = 4.dp)
+                        .testTag("home_category_pill_${tab.name.lowercase()}")
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = textColor,
+                        fontSize = if (isSelected) 15.5.sp else 14.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = PlusJakartaSansFontFamily,
+                        style = TextStyle(
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = (0.55f * (1f - clampedAlpha * 0.6f)).coerceIn(0.15f, 0.55f)),
+                                offset = Offset(0f, 1f),
+                                blurRadius = 4f
+                            )
+                        ),
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(if (isSelected) 18.dp else 0.dp)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) themeColor.copy(alpha = 0.85f) else Color.Transparent)
+                    )
+                }
             }
+        }
+        if (clampedAlpha > 0.05f) {
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.07f * clampedAlpha),
+                thickness = 0.5.dp,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
     }
 }

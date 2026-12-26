@@ -143,9 +143,23 @@ object MovieBoxStreamBridge {
         } else {
             validStreams
         }
-        val sortedCandidates = MovieBoxMobileBff.sortStreamsByCompleteness(candidatePool)
-        val preferred = sortedCandidates.firstOrNull { it.resolutionInt in 720..1080 }
-            ?: sortedCandidates.first()
+        val modeFilteredPool = if (preferLegacyWebH5) {
+            candidatePool.filter { !it.isDash && !it.url.contains(".mpd", ignoreCase = true) }
+                .ifEmpty { candidatePool }
+        } else {
+            candidatePool
+        }
+        val preferDashOverShort = !isSeries && !preferLegacyWebH5
+        val sortedCandidates = MovieBoxMobileBff.sortStreamsByCompleteness(
+            modeFilteredPool,
+            preferDashOverShortMovie = preferDashOverShort
+        )
+        val preferred = if (preferDashOverShort && maxKnownDuration in 31..1200) {
+            sortedCandidates.first()
+        } else {
+            sortedCandidates.firstOrNull { it.resolutionInt in 720..1080 }
+                ?: sortedCandidates.first()
+        }
 
         if (!isSeries && MovieBoxMobileBff.isSuspiciouslyShortMovieStream(
                 isSeries = false,
@@ -169,7 +183,12 @@ object MovieBoxStreamBridge {
             else -> "Original"
         }
 
-        return bundle.copy(streams = MovieBoxMobileBff.sortStreamsByCompleteness(validStreams))
+        return bundle.copy(
+            streams = MovieBoxMobileBff.sortStreamsByCompleteness(
+                validStreams,
+                preferDashOverShortMovie = preferDashOverShort
+            )
+        )
             .toExtractResult(
                 selectedStream = preferred,
                 audioLabel = audioHint,

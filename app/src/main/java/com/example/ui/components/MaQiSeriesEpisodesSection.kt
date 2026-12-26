@@ -167,11 +167,9 @@ fun MaQiSeriesEpisodesSection(
 
     fun isEpisodeDownloaded(seasonNum: Int, epNum: Int): Boolean =
         existingDownloads.any {
-            it.state == "COMPLETED" &&
-                it.seasonNumber == seasonNum &&
+            it.seasonNumber == seasonNum &&
                 it.episodeNumber == epNum &&
-                it.localM3u8Path.isNotBlank() &&
-                File(it.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
+                com.example.data.downloader.OfflineDashHelper.isValidOfflineDownload(it)
         }
 
     fun activeDownloadFor(seasonNum: Int, epNum: Int): DownloadProgress? =
@@ -211,33 +209,13 @@ fun MaQiSeriesEpisodesSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Episodes",
-                    color = PureWhite,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = MazzardFontFamily
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaQiDesign.CardElevated)
-                        .border(0.6.dp, MaQiDesign.Border, CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "$rawEpisodesCount",
-                        color = Color(0xFFA8A8B6),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = MazzardFontFamily
-                    )
-                }
-            }
+            Text(
+                text = "Episodes",
+                color = PureWhite,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = MazzardFontFamily
+            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -295,7 +273,7 @@ fun MaQiSeriesEpisodesSection(
             }
         }
 
-        // 2. Clean Season Selector (sleek rounded pills with episode count)
+        // 2. Clean Season Selector (sleek rounded pills without episode counts)
         if (seasonsToDisplay.size > 1) {
             Spacer(modifier = Modifier.height(12.dp))
             LazyRow(
@@ -306,8 +284,7 @@ fun MaQiSeriesEpisodesSection(
                 items(seasonsToDisplay, key = { it.season_number }) { ssn ->
                     val isSelected = selectedSeasonNumber == ssn.season_number
                     val label = ssn.name?.takeIf { it.isNotBlank() } ?: "Season ${ssn.season_number}"
-                    val epCount = ssn.episode_count.takeIf { it > 0 }
-                    Row(
+                    Box(
                         modifier = Modifier
                             .height(38.dp)
                             .pressScaleEffect(0.95f)
@@ -325,8 +302,7 @@ fun MaQiSeriesEpisodesSection(
                                 }
                             }
                             .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
@@ -336,15 +312,6 @@ fun MaQiSeriesEpisodesSection(
                             fontFamily = MazzardFontFamily,
                             maxLines = 1
                         )
-                        if (epCount != null) {
-                            Text(
-                                text = "$epCount",
-                                color = if (isSelected) onThemeColor.copy(alpha = 0.72f) else Color(0xFF8A8A98),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = MazzardFontFamily
-                            )
-                        }
                     }
                 }
             }
@@ -403,15 +370,11 @@ fun MaQiSeriesEpisodesSection(
             },
             label = "series_episodes_transition"
         ) { (seasonNum, listView, loading) ->
-            val seasonHasRichMetadata = remember(chunkedEpisodes) {
-                chunkedEpisodes.any(::hasRichEpisodeMeta)
-            }
             if (loading) {
                 EpisodeShimmerRow()
             } else if (!listView) {
                 // =========================================================
-                // MODE A: HORIZONTAL CARDS (Wide Nuvio cards for rich metadata,
-                // compact sleek cards for MovieBox-only episodes)
+                // MODE A: HORIZONTAL CARDS (Wide Nuvio cards with poster/thumbnail)
                 // =========================================================
                 val episodeRowState = rememberLazyListState()
                 val uniqueEpisodes = remember(chunkedEpisodes, seasonNum, isEpisodeOrderDescending) {
@@ -429,7 +392,7 @@ fun MaQiSeriesEpisodesSection(
 
                 LazyRow(
                     state = episodeRowState,
-                    horizontalArrangement = Arrangement.spacedBy(if (seasonHasRichMetadata) 12.dp else 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -445,91 +408,7 @@ fun MaQiSeriesEpisodesSection(
                             (continueWatching.progressSeconds.toFloat() / continueWatching.totalSeconds.toFloat()).coerceIn(0.05f, 1f)
                         } else 0f
 
-                        if (seasonHasRichMetadata) {
-                            NuvioWideEpisodeCard(
-                                seasonNumber = seasonNum,
-                                episode = ep,
-                                imageModel = resolveEpisodeImage(ep),
-                                isCurrentResume = isCurrentResumeEp,
-                                isWatched = watched,
-                                isDownloaded = downloaded,
-                                activeDownload = activeDl,
-                                progressFraction = progressFraction,
-                                themeColor = themeColor,
-                                onClick = {
-                                    triggerHaptic()
-                                    onPlayEpisode(
-                                        ep.episode_number,
-                                        seasonNum,
-                                        if (downloaded) "DIRECT" else selectedPlayerType
-                                    )
-                                },
-                                onLongClick = { actionSheetEpisode = ep },
-                                onDownloadClick = {
-                                    triggerHaptic()
-                                    onDownloadEpisode(
-                                        seasonNum,
-                                        ep.episode_number,
-                                        ep.name?.takeIf { it.isNotBlank() } ?: "Episode ${ep.episode_number}"
-                                    )
-                                }
-                            )
-                        } else {
-                            MovieBoxCompactEpisodeCard(
-                                seasonNumber = seasonNum,
-                                episodeNumber = ep.episode_number,
-                                isCurrentResume = isCurrentResumeEp,
-                                isWatched = watched,
-                                isDownloaded = downloaded,
-                                activeDownload = activeDl,
-                                progressFraction = progressFraction,
-                                themeColor = themeColor,
-                                onClick = {
-                                    triggerHaptic()
-                                    onPlayEpisode(
-                                        ep.episode_number,
-                                        seasonNum,
-                                        if (downloaded) "DIRECT" else selectedPlayerType
-                                    )
-                                },
-                                onLongClick = { actionSheetEpisode = ep },
-                                onDownloadClick = {
-                                    triggerHaptic()
-                                    onDownloadEpisode(
-                                        seasonNum,
-                                        ep.episode_number,
-                                        "Episode ${ep.episode_number}"
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-            } else {
-                // =========================================================
-                // MODE B: VERTICAL LIST (Rich Nuvio rows or clean compact MovieBox rows)
-                // =========================================================
-                val visibleList = if (showAllVerticalEpisodes || chunkedEpisodes.size <= 12) {
-                    chunkedEpisodes
-                } else {
-                    chunkedEpisodes.take(12)
-                }
-                val uniqueVisible = remember(visibleList, seasonNum, isEpisodeOrderDescending) {
-                    DuplicateSafeLazyKeys.deduplicate(visibleList) { it.id }
-                }
-                val useFastScroll = showAllVerticalEpisodes && uniqueVisible.size >= 24
-
-                val renderRow: @Composable (TmdbEpisode) -> Unit = { ep ->
-                    val isCurrentResumeEp = continueWatching?.episodeNumber == ep.episode_number
-                    val watched = isEpisodeWatched(seasonNum, ep.episode_number)
-                    val downloaded = isEpisodeDownloaded(seasonNum, ep.episode_number)
-                    val activeDl = activeDownloadFor(seasonNum, ep.episode_number)
-                    val progressFraction = if (isCurrentResumeEp && continueWatching.totalSeconds > 0) {
-                        (continueWatching.progressSeconds.toFloat() / continueWatching.totalSeconds.toFloat()).coerceIn(0.05f, 1f)
-                    } else 0f
-
-                    if (seasonHasRichMetadata) {
-                        NuvioVerticalEpisodeCard(
+                        NuvioWideEpisodeCard(
                             seasonNumber = seasonNum,
                             episode = ep,
                             imageModel = resolveEpisodeImage(ep),
@@ -557,42 +436,66 @@ fun MaQiSeriesEpisodesSection(
                                 )
                             }
                         )
-                    } else {
-                        MovieBoxCompactEpisodeRow(
-                            seasonNumber = seasonNum,
-                            episodeNumber = ep.episode_number,
-                            isCurrentResume = isCurrentResumeEp,
-                            isWatched = watched,
-                            isDownloaded = downloaded,
-                            activeDownload = activeDl,
-                            progressFraction = progressFraction,
-                            themeColor = themeColor,
-                            onClick = {
-                                triggerHaptic()
-                                onPlayEpisode(
-                                    ep.episode_number,
-                                    seasonNum,
-                                    if (downloaded) "DIRECT" else selectedPlayerType
-                                )
-                            },
-                            onLongClick = { actionSheetEpisode = ep },
-                            onDownloadClick = {
-                                triggerHaptic()
-                                onDownloadEpisode(
-                                    seasonNum,
-                                    ep.episode_number,
-                                    "Episode ${ep.episode_number}"
-                                )
-                            }
-                        )
                     }
+                }
+            } else {
+                // =========================================================
+                // MODE B: VERTICAL LIST (Nuvio rows with poster/thumbnail)
+                // =========================================================
+                val visibleList = if (showAllVerticalEpisodes || chunkedEpisodes.size <= 12) {
+                    chunkedEpisodes
+                } else {
+                    chunkedEpisodes.take(12)
+                }
+                val uniqueVisible = remember(visibleList, seasonNum, isEpisodeOrderDescending) {
+                    DuplicateSafeLazyKeys.deduplicate(visibleList) { it.id }
+                }
+                val useFastScroll = showAllVerticalEpisodes && uniqueVisible.size >= 24
+
+                val renderRow: @Composable (TmdbEpisode) -> Unit = { ep ->
+                    val isCurrentResumeEp = continueWatching?.episodeNumber == ep.episode_number
+                    val watched = isEpisodeWatched(seasonNum, ep.episode_number)
+                    val downloaded = isEpisodeDownloaded(seasonNum, ep.episode_number)
+                    val activeDl = activeDownloadFor(seasonNum, ep.episode_number)
+                    val progressFraction = if (isCurrentResumeEp && continueWatching.totalSeconds > 0) {
+                        (continueWatching.progressSeconds.toFloat() / continueWatching.totalSeconds.toFloat()).coerceIn(0.05f, 1f)
+                    } else 0f
+
+                    NuvioVerticalEpisodeCard(
+                        seasonNumber = seasonNum,
+                        episode = ep,
+                        imageModel = resolveEpisodeImage(ep),
+                        isCurrentResume = isCurrentResumeEp,
+                        isWatched = watched,
+                        isDownloaded = downloaded,
+                        activeDownload = activeDl,
+                        progressFraction = progressFraction,
+                        themeColor = themeColor,
+                        onClick = {
+                            triggerHaptic()
+                            onPlayEpisode(
+                                ep.episode_number,
+                                seasonNum,
+                                if (downloaded) "DIRECT" else selectedPlayerType
+                            )
+                        },
+                        onLongClick = { actionSheetEpisode = ep },
+                        onDownloadClick = {
+                            triggerHaptic()
+                            onDownloadEpisode(
+                                seasonNum,
+                                ep.episode_number,
+                                ep.name?.takeIf { it.isNotBlank() } ?: "Episode ${ep.episode_number}"
+                            )
+                        }
+                    )
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (seasonHasRichMetadata) 10.dp else 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (useFastScroll) {
                         val verticalState = rememberLazyListState()
@@ -608,7 +511,7 @@ fun MaQiSeriesEpisodesSection(
                         ) {
                             LazyColumn(
                                 state = verticalState,
-                                verticalArrangement = Arrangement.spacedBy(if (seasonHasRichMetadata) 10.dp else 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(
@@ -897,8 +800,13 @@ private fun NuvioWideEpisodeCard(
 
         Spacer(modifier = Modifier.height(9.dp))
 
+        val displayTitle = if (cleanTitle.equals("Episode ${episode.episode_number}", ignoreCase = true)) {
+            cleanTitle
+        } else {
+            "${episode.episode_number}. $cleanTitle"
+        }
         Text(
-            text = "${episode.episode_number}. $cleanTitle",
+            text = displayTitle,
             color = if (isCurrentResume) themeColor else PureWhite,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1044,8 +952,13 @@ private fun NuvioVerticalEpisodeCard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val displayTitle = if (cleanTitle.equals("Episode ${episode.episode_number}", ignoreCase = true)) {
+                cleanTitle
+            } else {
+                "${episode.episode_number}. $cleanTitle"
+            }
             Text(
-                text = "${episode.episode_number}. $cleanTitle",
+                text = displayTitle,
                 color = if (isCurrentResume) themeColor else PureWhite,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,

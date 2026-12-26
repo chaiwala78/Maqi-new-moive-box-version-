@@ -933,12 +933,12 @@ object MovieBoxMobileBff {
         for (i in 0 until streamsArr.length()) {
             val s = streamsArr.optJSONObject(i) ?: continue
             val url = s.optString("url").trim()
-            if (!url.startsWith("http")) continue
+            val signCookie = s.optString("signCookie")
+                .replace("\r", "")
+                .replace("\n", "")
+                .trim()
             val sizeBytes = s.optString("size").toLongOrNull() ?: s.optLong("size", 0L)
             val durationSec = parseDurationSeconds(s)
-            // Guard against MovieBox's 23s / 824,720-byte decoy update-prompt clip
-            if (isDecoyStream(url, sizeBytes, durationSec)) continue
-
             val rawRes = s.optString("resolutions")
             val resInt = rawRes.split(",")
                 .mapNotNull { it.trim().toIntOrNull() }
@@ -949,6 +949,37 @@ object MovieBoxMobileBff {
                     .maxOrNull()
                 ?: 720
             val qualityLabel = if (resInt >= 2160) "4K (2160p)" else "${resInt}p"
+            val streamId = s.optString("id").trim()
+            val headers = buildMap {
+                put("Referer", "https://netfilm.world/")
+                put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36")
+                if (signCookie.isNotBlank()) put("Cookie", signCookie)
+            }
+
+            val isDecoy = !url.startsWith("http") || isDecoyStream(url, sizeBytes, durationSec)
+            val isShortMovieClip = season == 0 && episode == 0 && durationSec in 31..1200
+            val rescuedDashUrl = resolveDashManifestFromCookie(signCookie)
+            if ((isDecoy || isShortMovieClip) && rescuedDashUrl != null && !rescuedDashUrl.equals(url, ignoreCase = true)) {
+                if (firstStreamId.isBlank() && streamId.isNotBlank()) firstStreamId = streamId
+                streams.add(
+                    MovieBoxStream(
+                        id = "mobdash:$i:${streamId.ifBlank { qualityLabel }}",
+                        url = rescuedDashUrl,
+                        quality = qualityLabel,
+                        resolutionInt = resInt,
+                        format = "DASH",
+                        sizeBytes = 0L,
+                        durationSeconds = if (isShortMovieClip) 0 else durationSec,
+                        codec = s.optString("codecName").trim(),
+                        sourceTag = "Direct HD",
+                        headers = headers
+                    )
+                )
+            }
+
+            // Guard against MovieBox's 23s / 824,720-byte decoy update-prompt clip
+            if (isDecoy) continue
+
             val rawFormat = s.optString("format").uppercase()
             val format = when {
                 rawFormat.contains("DASH") || url.contains(".mpd", ignoreCase = true) -> "DASH"
@@ -956,18 +987,7 @@ object MovieBoxMobileBff {
                 rawFormat.isNotBlank() -> rawFormat
                 else -> "MP4"
             }
-            val streamId = s.optString("id").trim()
             if (firstStreamId.isBlank() && streamId.isNotBlank()) firstStreamId = streamId
-
-            val signCookie = s.optString("signCookie")
-                .replace("\r", "")
-                .replace("\n", "")
-                .trim()
-            val headers = buildMap {
-                put("Referer", "https://netfilm.world/")
-                put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36")
-                if (signCookie.isNotBlank()) put("Cookie", signCookie)
-            }
 
             streams.add(
                 MovieBoxStream(
@@ -1158,33 +1178,41 @@ object MovieBoxMobileBff {
         streamSizeBytes: Long
     ): Boolean {
         if (isSeries) return false
-        if (expectedDurationSec in 1 until 2400) return false
         if (expectedDurationSec >= 2400) {
             val minExpected = (expectedDurationSec * 0.50).toInt().coerceAtLeast(1500)
             if (streamDurationSec in 1 until minExpected) return true
             if (streamDurationSec == 0 && streamSizeBytes in 1L..200_000_000L) return true
             return false
         }
-        // Unknown movie runtime: flag 31s..20m streams (e.g., 15:02 previews/samples)
+        // Even if metadata reports a short/missing runtime (e.g. 15:02 CAM preview),
+        // flag 31s..20m movie streams so failover lanes hunt for a full-length copy.
         if (streamDurationSec in 31..1200) return true
         return streamDurationSec == 0 && streamSizeBytes in 1L..120_000_000L
     }
 
-    internal fun sortStreamsByCompleteness(streams: List<MovieBoxStream>): List<MovieBoxStream> {
+    internal fun sortStreamsByCompleteness(
+        streams: List<MovieBoxStream>,
+        preferDashOverShortMovie: Boolean = false
+    ): List<MovieBoxStream> {
         if (streams.size <= 1) return streams
         val maxKnownDur = streams.maxOfOrNull { it.durationSeconds } ?: 0
         val minFullDur = if (maxKnownDur >= 1800) (maxKnownDur * 0.70).toInt() else 0
+        val onlyShortKnown = preferDashOverShortMovie && maxKnownDur in 31..1200
         return streams.sortedWith(
             compareBy<MovieBoxStream> { stream ->
-                if (minFullDur <= 0) {
-                    0
-                } else {
-                    when {
+                when {
+                    minFullDur > 0 -> when {
                         stream.durationSeconds >= minFullDur -> 0
                         stream.durationSeconds == 0 && stream.sizeBytes >= 250_000_000L -> 1
                         stream.durationSeconds == 0 -> 2
                         else -> 3
                     }
+                    onlyShortKnown -> when {
+                        stream.isDash && stream.durationSeconds == 0 -> 0
+                        stream.durationSeconds == 0 && stream.sizeBytes >= 250_000_000L -> 1
+                        else -> 2
+                    }
+                    else -> 0
                 }
             }
                 .thenByDescending { it.resolutionInt }
@@ -1204,6 +1232,69 @@ object MovieBoxMobileBff {
         if (lower.contains("macdn.aoneroom.com/other/")) return true
         if (lower.contains("b164fbfb4347792950bdfbfb563d39d9")) return true
         return sizeBytes == 824720L || (sizeBytes in 700_000L..950_000L && durationSeconds in 15..30)
+    }
+
+    internal fun resolveDashManifestFromCookie(signCookie: String): String? {
+        if (signCookie.isBlank()) return null
+        val parts = signCookie.split(";")
+        for (rawPart in parts) {
+            val part = rawPart.trim()
+            val prefixIdx = part.indexOf("urlprefix=", ignoreCase = true)
+            if (prefixIdx >= 0) {
+                val encoded = part.substring(prefixIdx + "urlprefix=".length)
+                    .substringBefore("&")
+                    .substringBefore(";")
+                    .trim()
+                val decoded = decodeSafeBase64(encoded)?.trim()?.trimEnd('*')
+                val mpdUrl = normalizeDashManifestUrl(decoded)
+                if (mpdUrl != null) return mpdUrl
+            }
+            if (part.startsWith("CloudFront-Policy=", ignoreCase = true)) {
+                val encoded = part.substringAfter("=").trim()
+                val decodedJson = decodeSafeBase64(encoded)
+                if (!decodedJson.isNullOrBlank() && decodedJson.contains("Resource")) {
+                    val resource = runCatching {
+                        JSONObject(decodedJson)
+                            .optJSONArray("Statement")
+                            ?.optJSONObject(0)
+                            ?.optString("Resource")
+                            ?.trim()
+                            ?.trimEnd('*')
+                    }.getOrNull()
+                    val mpdUrl = normalizeDashManifestUrl(resource)
+                    if (mpdUrl != null) return mpdUrl
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeSafeBase64(raw: String): String? {
+        if (raw.isBlank()) return null
+        val normalized = raw
+            .replace('-', '+')
+            .replace('_', '/')
+            .replace('~', '=')
+            .replace(" ", "")
+        val padLen = (4 - (normalized.length % 4)) % 4
+        val padded = normalized + "=".repeat(padLen)
+        return runCatching {
+            String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun normalizeDashManifestUrl(raw: String?): String? {
+        val candidate = raw?.trim().orEmpty()
+        if (!candidate.startsWith("https://", ignoreCase = true)) return null
+        val clean = candidate.substringBefore("*").trim()
+        return when {
+            clean.contains(".mpd", ignoreCase = true) -> clean
+            clean.contains("/dash/", ignoreCase = true) -> {
+                val dir = if (clean.endsWith("/")) clean else "$clean/"
+                "${dir}index.mpd"
+            }
+            else -> null
+        }
     }
 
     private fun parseTabOperating(tabId: Int, dataObj: JSONObject): MobileTabOperatingData {
@@ -1236,13 +1327,20 @@ object MovieBoxMobileBff {
             if (type.equals("FILTER", ignoreCase = true)) {
                 val filtersArr = section.optJSONArray("filters")
                     ?: section.optJSONObject("filterData")?.optJSONArray("items")
+                    ?: section.optJSONObject("filter")?.optJSONArray("items")
+                    ?: section.optJSONArray("items")
                 if (filtersArr != null) {
                     for (f in 0 until filtersArr.length()) {
                         val fObj = filtersArr.optJSONObject(f) ?: continue
-                        val fTitle = cleanShelfTitle(fObj.optString("title", "").ifBlank { fObj.optString("name", "") })
+                        val fTitle = cleanShelfTitle(
+                            fObj.optString("title", "")
+                                .ifBlank { fObj.optString("name", "") }
+                                .ifBlank { fObj.optString("content", "") }
+                        )
                         if (fTitle.isBlank()) continue
                         val fImg = fObj.optJSONObject("image")?.optString("url").orEmpty()
                         val fUrl = fObj.optString("url", "")
+                            .ifBlank { fObj.optString("deepLink", "") }
                         if (filterChips.none { it.title.equals(fTitle, ignoreCase = true) }) {
                             filterChips.add(MobileCategoryFilterChip(title = fTitle, imageUrl = fImg, filterUrl = fUrl))
                         }

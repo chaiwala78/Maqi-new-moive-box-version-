@@ -64,6 +64,8 @@ data class AnimeCachedData(
     val trendingAnime: List<Anime> = emptyList(),
     val popularAnime: List<Anime> = emptyList(),
     val allAnimation: List<Anime> = emptyList(),
+    val filterChips: List<MobileCategoryFilterChip> = emptyList(),
+    val cacheVersion: Int = 0,
     val timestamp: Long = System.currentTimeMillis()
 )
 

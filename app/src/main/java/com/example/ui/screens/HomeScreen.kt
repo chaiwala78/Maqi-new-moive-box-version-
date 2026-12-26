@@ -208,17 +208,9 @@ fun HomeScreen(
                     previousIndex = currIndex
                     previousOffset = currOffset
 
-                    if (total > 0 && lastVisible >= total - 5) {
-                        if (selectedCategory == HomeCategoryTab.ALL) {
-                            if (hasMoreMostTrending && !isLoadingMoreMostTrending) {
-                                onLoadMoreMostTrending()
-                            }
-                        } else if (
-                            categoryFeed.hasMore &&
-                            !categoryFeed.isLoading &&
-                            !categoryFeed.isLoadingMore
-                        ) {
-                            onLoadMoreCategory()
+                    if (total > 0 && lastVisible >= total - 5 && selectedCategory == HomeCategoryTab.ALL) {
+                        if (hasMoreMostTrending && !isLoadingMoreMostTrending) {
+                            onLoadMoreMostTrending()
                         }
                     }
                 }
@@ -257,7 +249,9 @@ fun HomeScreen(
                         PullToRefreshDefaults.Indicator(
                             state = pullRefreshState,
                             isRefreshing = isRefreshing,
-                            modifier = Modifier.align(Alignment.TopCenter),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 48.dp),
                             containerColor = Color(0xFF1E1E24),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -444,8 +438,28 @@ fun HomeScreen(
                     }
                 }
 
+                val tabBarHasHero = when {
+                    selectedCategory == HomeCategoryTab.ALL -> carouselPool.isNotEmpty()
+                    selectedCategory.isLanguageCatalogTab || selectedCategory == HomeCategoryTab.SHORT_TV -> false
+                    else -> selectedCategory.hasHeroBanner &&
+                        (categoryFeed.heroItems.isNotEmpty() || categoryFeed.items.isNotEmpty())
+                }
+                val tabBarBackdropAlpha by remember(tabBarHasHero, lazyListState) {
+                    derivedStateOf {
+                        if (!tabBarHasHero) {
+                            1f
+                        } else if (lazyListState.firstVisibleItemIndex > 0) {
+                            1f
+                        } else {
+                            (lazyListState.firstVisibleItemScrollOffset / 180f).coerceIn(0f, 1f)
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = lazyListState,
+                    contentPadding = PaddingValues(top = if (tabBarHasHero) 0.dp else 48.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     if (selectedCategory == HomeCategoryTab.ALL) {
@@ -479,31 +493,8 @@ fun HomeScreen(
                                         homeCategories = homeCategories,
                                         showOverlayTabs = false
                                     )
-
-                                    HomeHeroTextTabBar(
-                                        selectedCategory = selectedCategory,
-                                        onSelectCategory = { tab ->
-                                            triggerHaptic()
-                                            onCategorySelect(tab)
-                                        },
-                                        isFloatingOverHero = true,
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(top = 6.dp)
-                                    )
                                 }
                                 Spacer(modifier = Modifier.height(18.dp))
-                            }
-                        } else {
-                            item(key = "hero_fallback_pills", contentType = "pills") {
-                                HomeHeroTextTabBar(
-                                    selectedCategory = selectedCategory,
-                                    onSelectCategory = { tab ->
-                                        triggerHaptic()
-                                        onCategorySelect(tab)
-                                    },
-                                    isFloatingOverHero = false
-                                )
                             }
                         }
 
@@ -777,7 +768,7 @@ fun HomeScreen(
                                 ) {
                                     rowItems.forEach { media ->
                                         Box(modifier = Modifier.weight(1f)) {
-                                            HomeCategoryGridCard(
+                                            MaQiEndlessGridCard(
                                                 anime = media,
                                                 onClick = { onAnimeClick(media.id) }
                                             )
@@ -809,19 +800,8 @@ fun HomeScreen(
                     } else if (selectedCategory.isLanguageCatalogTab) {
                         // ==========================================
                         // LANGUAGE FILTER CATALOG TABS (Hindi / Tamil / Telugu)
-                        // Exact MovieBox 1:1: No Hero -> Sub-type tabs -> Genre/Country/Year filters -> 3-col Grid
+                        // Single-page filtered catalog (endless scroll restricted to Trending tab)
                         // ==========================================
-                        item(key = "lang_tabs_${selectedCategory.name}", contentType = "pills") {
-                            HomeHeroTextTabBar(
-                                selectedCategory = selectedCategory,
-                                onSelectCategory = { tab ->
-                                    triggerHaptic()
-                                    onCategorySelect(tab)
-                                },
-                                isFloatingOverHero = false
-                            )
-                        }
-
                         item(key = "lang_filter_header_${selectedCategory.name}", contentType = "lang_filter") {
                             LanguageCatalogFilterHeader(
                                 tab = selectedCategory,
@@ -880,38 +860,13 @@ fun HomeScreen(
                                     }
                                 }
                             }
-
-                            if (categoryFeed.isLoadingMore) {
-                                item(key = "lang_loading_more_${selectedCategory.name}", contentType = "loading_more") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 18.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = Color(0xFF00C853),
-                                            strokeWidth = 2.5.dp,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                }
-                            }
                         }
                     } else if (selectedCategory == HomeCategoryTab.SHORT_TV) {
                         // ==========================================
                         // SHORT TV TAB (Exact MovieBox 1:1)
-                        // Centered vertical portrait carousel + Latest/Hottest/All chips + Clean shelves + Grid
+                        // Centered vertical portrait carousel + Latest/Hottest/All chips + Clean shelves
                         // ==========================================
-                        item(key = "short_tv_tabs", contentType = "pills") {
-                            HomeHeroTextTabBar(
-                                selectedCategory = selectedCategory,
-                                onSelectCategory = { tab ->
-                                    triggerHaptic()
-                                    onCategorySelect(tab)
-                                },
-                                isFloatingOverHero = false
-                            )
+                        item(key = "short_tv_top_spacer", contentType = "spacer") {
                             Spacer(modifier = Modifier.height(8.dp))
                         }
 
@@ -973,68 +928,6 @@ fun HomeScreen(
                                     }
                                 }
                             }
-
-                            if (categoryFeed.items.isNotEmpty()) {
-                                item(key = "short_grid_header", contentType = "header") {
-                                    Text(
-                                        text = when (categoryFeed.shortTvSort) {
-                                            "Latest" -> "Latest Reels"
-                                            "Hottest" -> "Popular Reels"
-                                            else -> "All Shorts"
-                                        },
-                                        color = PureWhite,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = PlusJakartaSansFontFamily,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    )
-                                }
-
-                                val gridRows = categoryFeed.items.chunked(3)
-                                itemsIndexed(
-                                    items = gridRows,
-                                    key = { rowIdx, row -> "short_row_${rowIdx}_${row.firstOrNull()?.id ?: 0}" },
-                                    contentType = { _, _ -> "category_3col_row" }
-                                ) { _, rowItems ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        rowItems.forEach { media ->
-                                            Box(modifier = Modifier.weight(1f)) {
-                                                HomeCategoryGridCard(
-                                                    anime = media,
-                                                    onClick = { onShortTvClick(media, combinedShortReelsPool) }
-                                                )
-                                            }
-                                        }
-                                        repeat(3 - rowItems.size) {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                }
-
-                                if (categoryFeed.isLoadingMore) {
-                                    item(key = "short_loading_more", contentType = "loading_more") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 16.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = themeColor,
-                                                strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     } else {
                         // ==========================================
@@ -1070,31 +963,11 @@ fun HomeScreen(
                                         onSeeAllClick = onSeeAllClickLocal,
                                         showOverlayTabs = false
                                     )
-
-                                    HomeHeroTextTabBar(
-                                        selectedCategory = selectedCategory,
-                                        onSelectCategory = { tab ->
-                                            triggerHaptic()
-                                            onCategorySelect(tab)
-                                        },
-                                        isFloatingOverHero = true,
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(top = 6.dp)
-                                    )
                                 }
                                 Spacer(modifier = Modifier.height(14.dp))
                             }
                         } else {
-                            item(key = "cat_fallback_pills_${selectedCategory.name}", contentType = "pills") {
-                                HomeHeroTextTabBar(
-                                    selectedCategory = selectedCategory,
-                                    onSelectCategory = { tab ->
-                                        triggerHaptic()
-                                        onCategorySelect(tab)
-                                    },
-                                    isFloatingOverHero = false
-                                )
+                            item(key = "cat_fallback_spacer_${selectedCategory.name}", contentType = "spacer") {
                                 Spacer(modifier = Modifier.height(6.dp))
                             }
                         }
@@ -1363,71 +1236,6 @@ fun HomeScreen(
                                 }
                             }
 
-                            // Endless 3-Column Discovery Grid
-                            if (categoryFeed.items.isNotEmpty()) {
-                                val exploreHeading = when (selectedCategory) {
-                                    HomeCategoryTab.MOVIES -> "All Movies"
-                                    HomeCategoryTab.SERIES -> "All Series"
-                                    HomeCategoryTab.KIDS -> "All Kids & Cartoons"
-                                    HomeCategoryTab.INDIAN -> "All Indian"
-                                    else -> "Explore ${selectedCategory.label}"
-                                }
-                                item(key = "cat_grid_header_${selectedCategory.name}", contentType = "header") {
-                                    Text(
-                                        text = exploreHeading,
-                                        color = PureWhite,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = PlusJakartaSansFontFamily,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    )
-                                }
-
-                                val gridRows = categoryFeed.items.chunked(3)
-                                itemsIndexed(
-                                    items = gridRows,
-                                    key = { rowIdx, row -> "cat_row_${selectedCategory.name}_${rowIdx}_${row.firstOrNull()?.id ?: 0}" },
-                                    contentType = { _, _ -> "category_3col_row" }
-                                ) { _, rowItems ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        rowItems.forEach { media ->
-                                            Box(modifier = Modifier.weight(1f)) {
-                                                HomeCategoryGridCard(
-                                                    anime = media,
-                                                    onClick = { onAnimeClick(media.id) }
-                                                )
-                                            }
-                                        }
-                                        repeat(3 - rowItems.size) {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                }
-
-                                if (categoryFeed.isLoadingMore) {
-                                    item(key = "cat_loading_more_${selectedCategory.name}", contentType = "loading_more") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 16.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = themeColor,
-                                                strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -1441,6 +1249,20 @@ fun HomeScreen(
                     item(key = "bottom_padding", contentType = "spacer") {
                         Spacer(modifier = Modifier.height(100.dp))
                     }
+                }
+
+                // Pinned Home category tab bar: floats transparently over Hero banner at top,
+                // transitions smoothly to a muted dark translucent bar when scrolled down.
+                HomeHeroTextTabBar(
+                    selectedCategory = selectedCategory,
+                    onSelectCategory = { tab ->
+                        triggerHaptic()
+                        onCategorySelect(tab)
+                    },
+                    isFloatingOverHero = tabBarHasHero,
+                    backdropAlpha = tabBarBackdropAlpha,
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
                 }
                 }
             }
@@ -1697,64 +1519,6 @@ private fun HomeCategoryPillBar(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HomeCategoryGridCard(
-    anime: Anime,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .bouncyClickable(pressedScale = 0.95f) { onClick() }
-            .testTag("home_cat_card_${anime.id}")
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF17171D))
-                .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-        ) {
-            AsyncImage(
-                model = anime.coverImage.displayImage,
-                contentDescription = anime.displayTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            anime.averageScore?.takeIf { it > 0 }?.let { score ->
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                ) {
-                    Text(
-                        text = "★ ${String.format(java.util.Locale.US, "%.1f", score / 10.0)}",
-                        color = Color(0xFFFFD54F),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-        if (LocalShowLabels.current) {
-            Spacer(modifier = Modifier.height(5.dp))
-            Text(
-                text = anime.displayTitle,
-                color = PureWhite,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = MazzardFontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

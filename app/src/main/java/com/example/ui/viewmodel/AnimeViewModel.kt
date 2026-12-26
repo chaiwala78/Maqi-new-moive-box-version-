@@ -290,6 +290,9 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     private val _animeCollectionShelves = MutableStateFlow<List<com.example.data.moviebox.MobileFranchiseShelf>>(emptyList())
     val animeCollectionShelves: StateFlow<List<com.example.data.moviebox.MobileFranchiseShelf>> = _animeCollectionShelves.asStateFlow()
 
+    private val _animeFilterChips = MutableStateFlow<List<com.example.data.moviebox.MobileCategoryFilterChip>>(emptyList())
+    val animeFilterChips: StateFlow<List<com.example.data.moviebox.MobileCategoryFilterChip>> = _animeFilterChips.asStateFlow()
+
     // All Animation / Anime grid for endless scroll (100% MovieBox paginated)
     private val _allAnimationAnime = MutableStateFlow<List<Anime>>(emptyList())
     val allAnimationAnime: StateFlow<List<Anime>> = _allAnimationAnime.asStateFlow()
@@ -2121,6 +2124,10 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMoreAllAnimeGrid() {
         if (_isLoadingMoreAnimeGrid.value || !animeAllGridHasMore) return
+        if (_allAnimationAnime.value.size >= 150) {
+            animeAllGridHasMore = false
+            return
+        }
         _isLoadingMoreAnimeGrid.value = true
         viewModelScope.launch {
             try {
@@ -2137,12 +2144,18 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         deduplicateSubjectsByBaseTitle(subjects).map { it.toAnime(shelfHint = "Anime") }
                     }
                     if (mapped.isNotEmpty()) {
-                        _allAnimationAnime.value = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                        val merged = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
                             items = _allAnimationAnime.value + mapped
                         )
+                        val addedNew = merged.size > _allAnimationAnime.value.size
+                        _allAnimationAnime.value = merged
                         animeAllGridPage = nextPage
+                        animeAllGridHasMore = hasMore && (addedNew || nextPage <= 4)
+                    } else {
+                        animeAllGridHasMore = false
                     }
-                    animeAllGridHasMore = hasMore && mapped.isNotEmpty()
+                }.onFailure {
+                    animeAllGridHasMore = false
                 }
             } catch (_: Exception) {
                 // Keep existing items smoothly
@@ -2489,9 +2502,11 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         animeAllGridPage = 1
                         allPool
                     }
+                    val mappedFilterChips = mobileAnime?.filterChips.orEmpty()
                     _animeHeroItems.value = finalHero
                     _tabbedAnimeRankings.value = rankingMap
                     _animeCollectionShelves.value = mappedCollections
+                    _animeFilterChips.value = mappedFilterChips
                     _trendingAnime.value = primaryTrending
                     _popularAnime.value = latest.ifEmpty { allPool.drop(6).take(24) }
                     _featuredAnime.value = finalHero.firstOrNull() ?: primaryTrending.firstOrNull()
@@ -2510,6 +2525,8 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             trendingAnime = primaryTrending,
                             popularAnime = _popularAnime.value,
                             allAnimation = mergeAllAnime.take(60),
+                            filterChips = mappedFilterChips,
+                            cacheVersion = 2,
                             timestamp = System.currentTimeMillis()
                         )
                     )
@@ -2714,6 +2731,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         list.distinctBy { it.id }
                     }
                     _animeCollectionShelves.value = cachedAnime.collectionShelves
+                    _animeFilterChips.value = cachedAnime.filterChips
                     _trendingAnime.value = cleanAnimeTrending
                     _popularAnime.value = cleanAnimePopular
                     _featuredAnime.value = cleanAnimeHero.firstOrNull() ?: cleanAnimeTrending.firstOrNull()
@@ -2721,7 +2739,8 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         list.distinctBy { it.id }
                     }
                     _allAnimationAnime.value = cleanAnimeAll
-                    animeHydratedFreshFromDisk = homeContentCache.isAnimeCacheFresh(cachedAnime)
+                    animeAllGridHasMore = true
+                    animeHydratedFreshFromDisk = homeContentCache.isAnimeCacheFresh(cachedAnime) && cachedAnime.cacheVersion >= 2
                     _isLoadingAnime.value = false
                 }
             } catch (e: Exception) {
@@ -2892,6 +2911,16 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val offlinePopularTitles: List<String> by lazy {
+        runCatching {
+            getApplication<Application>().assets.open("popular_titles.txt")
+                .bufferedReader()
+                .useLines { seq ->
+                    seq.map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
+                }
+        }.getOrDefault(emptyList())
+    }
+
     private fun buildLocalSearchSuggestions(query: String): List<String> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
@@ -2905,6 +2934,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         _allAnimationAnime.value.forEach { pool.add(it.displayTitle) }
         _homeCategories.value.values.forEach { list -> list.forEach { pool.add(it.displayTitle) } }
         _animeCategories.value.values.forEach { list -> list.forEach { pool.add(it.displayTitle) } }
+        pool.addAll(offlinePopularTitles)
 
         val startsWith = mutableListOf<String>()
         val contains = mutableListOf<String>()

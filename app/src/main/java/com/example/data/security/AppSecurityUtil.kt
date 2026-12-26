@@ -127,25 +127,25 @@ object AppSecurityUtil {
             }
         } catch (_: Exception) {}
         poison = poison xor runtimeTamperPoison
-        // Non-literal mathematical derivation of 0x5A (90): ((31 * 3) xor 7) = (93 xor 7) = 90 (0x5A)
-        val base = ((0x1F * 3) xor 0x07) and 0xFF
+        val base = MaQiNativeGuard.getRuntimeBaseMask()
         return (base xor poison) and 0xFF
     }
 
     /**
      * Installs runtime integrity checks on startup.
      * In release builds, detects if a cracker unpacked the APK to flip android:debuggable="true",
-     * attached a debugger/JDB, or injected Frida/Xposed hooks.
+     * re-signed the APK with a different certificate, attached a debugger/JDB, or injected Frida/Xposed hooks.
      */
     fun installRuntimeTamperGuard(context: Context) {
         if (BuildConfig.DEBUG) return
         try {
             val appCtx = context.applicationContext
+            val nativeFlags = MaQiNativeGuard.verifyIntegrity(appCtx)
             val debuggableRepack = (appCtx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
             val debuggerActive = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
-            if (debuggableRepack || debuggerActive) {
+            if (nativeFlags != 0 || debuggableRepack || debuggerActive) {
                 cachedTamperFlag = true
-                runtimeTamperPoison = 0x4D
+                runtimeTamperPoison = runtimeTamperPoison or 0x4D
             }
             // Warm signing cert cache early
             getApkSigningCertSha256(appCtx)
@@ -156,7 +156,7 @@ object AppSecurityUtil {
         if (BuildConfig.DEBUG) return false
         context?.let { installRuntimeTamperGuard(it) }
         val expectedBase = ((0x1F * 3) xor 0x07) and 0xFF
-        return cachedTamperFlag || (computeRuntimeMaskKey() != expectedBase)
+        return cachedTamperFlag || !MaQiNativeGuard.isClean() || (computeRuntimeMaskKey() != expectedBase)
     }
 
     fun applyReleaseHttpHardening(builder: OkHttpClient.Builder): OkHttpClient.Builder {
@@ -168,14 +168,7 @@ object AppSecurityUtil {
     }
 
     private val _mbVaultKeyBytes: ByteArray by lazy {
-        val seed = buildString {
-            append("MaQi")
-            append("_MB_")
-            append("Vault_")
-            append("v3_")
-            append("Key_")
-            append("986f")
-        }
+        val seed = MaQiNativeGuard.getMbVaultSeed()
         MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
     }
 
@@ -270,14 +263,9 @@ object AppSecurityUtil {
     private val _mbGwCert: String by lazy { unmaskV2(E_MB_GW_CERT) }
     private val _mbGwPkg: String by lazy { unmaskV2(E_MB_GW_PKG) }
 
-    // Assembled dynamically at runtime so no static literal exists in bytecode
+    // Derived from stripped native library so no plaintext seed exists in DEX bytecode
     private val _vaultMasterSalt: String by lazy {
-        buildString {
-            append("MaQi")
-            append("_Vault_")
-            append("v2_Edge_")
-            append("Key_986f")
-        }
+        MaQiNativeGuard.getEdgeVaultSalt()
     }
 
     val AUTH_HEADER_NAME: String get() = _headerName

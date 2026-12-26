@@ -92,3 +92,8 @@
 -keep class com.example.data.AppUpdateService { *; }
 -keep class com.example.data.AppUpdateInfo { *; }
 -keep class com.example.data.DownloadProgressState { *; }
+
+# Native Guard JNI bridge (required by RegisterNatives in libmaqi_guard.so)
+-keep class com.example.data.security.MaQiNativeGuard {
+    native <methods>;
+}

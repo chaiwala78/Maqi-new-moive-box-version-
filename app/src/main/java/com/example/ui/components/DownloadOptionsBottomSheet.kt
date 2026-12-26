@@ -183,7 +183,7 @@ fun DownloadOptionsBottomSheet(
                         !pre.url.contains(".mpd", ignoreCase = true)
                     }
                 } ?: false
-                val result: ExtractResult? = if (isUsingInitialDub && preExtractedResult != null && preHasDownloadable) {
+                val result: ExtractResult? = if (retryNonce == 0 && isUsingInitialDub && preExtractedResult != null && preHasDownloadable) {
                     preExtractedResult
                 } else {
                     MovieBoxStreamBridge.resolveToExtractResult(
@@ -220,7 +220,10 @@ fun DownloadOptionsBottomSheet(
                         if (targetDub != null) {
                             selectedLanguage = targetDub.language
                         } else {
-                            val mergedPool = (result.downloadLinks + result.streamLinks).distinctBy { it.url }
+                            val allPool = (result.downloadLinks + result.streamLinks).distinctBy { it.url }
+                            val mergedPool = allPool
+                                .filter { !it.type.equals("dash", ignoreCase = true) && !it.url.contains(".mpd", ignoreCase = true) }
+                                .ifEmpty { allPool }
                             val linkAudios = mergedPool.map { it.audio.ifBlank { "Hindi Dub" } }.distinct()
                             val hlsAudios = parsedHls?.audioTracks?.map { it.name }.orEmpty()
                             val allAudios = (linkAudios + hlsAudios).distinct()
@@ -258,7 +261,11 @@ fun DownloadOptionsBottomSheet(
 
     val availableLanguages = remember(extractedResult, playlistInfo) {
         val res = extractedResult
-        val pool = if (res != null) (res.downloadLinks + res.streamLinks).distinctBy { it.url } else emptyList()
+        val pool = if (res != null) {
+            val all = (res.downloadLinks + res.streamLinks).distinctBy { it.url }
+            all.filter { !it.type.equals("dash", ignoreCase = true) && !it.url.contains(".mpd", ignoreCase = true) }
+                .ifEmpty { all }
+        } else emptyList()
         val fromLinks = pool
             .map { it.audio.ifBlank { "Hindi Dub" } }
             .distinct()
@@ -274,7 +281,9 @@ fun DownloadOptionsBottomSheet(
         val res = extractedResult
         val activeAudioLabel = selectedDub?.language ?: selectedLanguage
         val candidatePool = if (res != null) {
-            (res.downloadLinks + res.streamLinks).distinctBy { it.url }
+            val all = (res.downloadLinks + res.streamLinks).distinctBy { it.url }
+            all.filter { !it.type.equals("dash", ignoreCase = true) && !it.url.contains(".mpd", ignoreCase = true) }
+                .ifEmpty { all }
         } else {
             emptyList()
         }
@@ -460,6 +469,21 @@ fun DownloadOptionsBottomSheet(
             } else if (extractionError != null && extractedResult == null) {
                 MaQiInlineErrorCard(
                     error = extractionError!!,
+                    onRetry = { retryNonce++ },
+                    retryLabel = "Retry",
+                    secondaryLabel = "Close",
+                    onSecondaryClick = onDismiss,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                )
+            } else if (qualityItems.isEmpty()) {
+                MaQiInlineErrorCard(
+                    error = AppErrorInfo(
+                        title = "Stream Not Downloadable",
+                        message = "Only adaptive streaming (DASH) is available for this title right now. Online playback works, offline download isn't available yet.",
+                        suggestion = "Tap Retry to check for a direct MP4 mirror, or watch it online.",
+                        category = AppErrorCategory.STREAM_UNAVAILABLE,
+                        badgeText = "STREAM ONLY"
+                    ),
                     onRetry = { retryNonce++ },
                     retryLabel = "Retry",
                     secondaryLabel = "Close",
@@ -683,9 +707,7 @@ fun DownloadOptionsBottomSheet(
                             )
                             val inDb = completedDownloads.any {
                                 it.id == dlId &&
-                                    (it.state == "COMPLETED" || it.state == "DONE") &&
-                                    it.localM3u8Path.isNotBlank() &&
-                                    File(it.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
+                                    com.example.data.downloader.OfflineDashHelper.isValidOfflineDownload(it)
                             }
                             if (inDb || activeDownloadsMap[dlId]?.state == DownloadState.COMPLETED) ep.episodeNumber else null
                         }.toSet()
@@ -883,9 +905,7 @@ fun DownloadOptionsBottomSheet(
                         val activeProgress = activeDownloadsMap[downloadId]
                         val isCompletedInDb = completedDownloads.any {
                             it.id == downloadId &&
-                                (it.state == "COMPLETED" || it.state == "DONE") &&
-                                it.localM3u8Path.isNotBlank() &&
-                                File(it.localM3u8Path).let { f -> f.exists() && f.isFile && f.length() > 100 * 1024L }
+                                com.example.data.downloader.OfflineDashHelper.isValidOfflineDownload(it)
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
