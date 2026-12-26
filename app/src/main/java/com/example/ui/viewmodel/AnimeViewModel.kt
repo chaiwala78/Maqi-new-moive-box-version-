@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -78,6 +79,67 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     // Device connection state
     private val _isOffline = MutableStateFlow(false)
     val isOffline: StateFlow<Boolean> = _isOffline.asStateFlow()
+
+    // Active multi-source endpoint mode (AUTO / MOVIEBOX / CASTLE)
+    val contentSourceMode: StateFlow<com.example.data.castle.ContentSourceMode> =
+        com.example.data.castle.ContentSourceManager.mode
+
+    @Volatile
+    private var lastAppliedSourceMode: com.example.data.castle.ContentSourceMode? = null
+
+    fun setContentSourceMode(mode: com.example.data.castle.ContentSourceMode) {
+        if (com.example.data.castle.ContentSourceManager.mode.value == mode) return
+        com.example.data.castle.ContentSourceManager.setMode(getApplication<Application>().applicationContext, mode)
+    }
+
+    private fun clearProviderVolatileStateForSwitch() {
+        homeHydratedFreshFromDisk = false
+        animeHydratedFreshFromDisk = false
+        genreWebseriesCache.clear()
+        categoryHubTimestamps.clear()
+        _homeCategoryFeeds.value = emptyMap()
+        _animeFilterFeeds.value = emptyMap()
+        _selectedHomeCategory.value = com.example.data.moviebox.HomeCategoryTab.ALL
+        mostTrendingPage = 0
+        _hasMoreMostTrending.value = true
+        animeAllGridPage = 1
+        animeAllGridHasMore = true
+
+        // Clear Home sections immediately so stale opposite-provider shelves/tabs never linger
+        _heroItems.value = emptyList()
+        _trendingHome.value = emptyList()
+        _popularMovies.value = emptyList()
+        _popularTvShows.value = emptyList()
+        _homeSections.value = emptyList()
+        _homeCategories.value = emptyMap()
+        _tabbedMovieShelves.value = emptyMap()
+        _tabbedSeriesShelves.value = emptyMap()
+        _globalDramaTabs.value = emptyMap()
+        _hollywoodHindiShelf.value = emptyList()
+        _freshDropsShelf.value = emptyList()
+        _homeCollectionShelves.value = emptyList()
+        _indianStars.value = emptyList()
+        _indiaRankingCharts.value = emptyList()
+        _mostTrendingGridItems.value = emptyList()
+        _homeError.value = null
+        _isLoadingHome.value = true
+
+        // Clear Anime sections immediately so Anime tab switches cleanly to the selected endpoint
+        _animeHeroItems.value = emptyList()
+        _tabbedAnimeRankings.value = emptyMap()
+        _animeCollectionShelves.value = emptyList()
+        _trendingAnime.value = emptyList()
+        _popularAnime.value = emptyList()
+        _featuredAnime.value = null
+        _animeCategories.value = emptyMap()
+        _allAnimationAnime.value = emptyList()
+        _castleAnimeScheduleDays.value = emptyList()
+        _castleAnimeScheduleTitle.value = "Anime Updated Schedule"
+        _castleAnimeScheduleInsertAfter.value = ""
+        castleAnimeRowIds.clear()
+        _animeError.value = null
+        _isLoadingAnime.value = true
+    }
 
     // Watchlist Flow (Database reactive state)
     val watchlist: StateFlow<List<AnimeEntity>> = repository.watchlist
@@ -227,10 +289,11 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     private var mostTrendingPage = 0
     private var indianStarsJob: kotlinx.coroutines.Job? = null
     private var initialCacheHydrationJob: kotlinx.coroutines.Job? = null
-    private var animeCacheHydrationJob: kotlinx.coroutines.Job? = null
     @Volatile private var homeHydratedFreshFromDisk: Boolean = false
     @Volatile private var animeHydratedFreshFromDisk: Boolean = false
     @Volatile private var networkMonitorRegisteredAtMs: Long = 0L
+    private var networkConnectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val categoryHubTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // Details screen states
@@ -286,6 +349,18 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _tabbedAnimeRankings = MutableStateFlow<Map<String, List<Anime>>>(emptyMap())
     val tabbedAnimeRankings: StateFlow<Map<String, List<Anime>>> = _tabbedAnimeRankings.asStateFlow()
+
+    // Official Castle Anime Updated Schedule (v2.1.1/category/home2 locationId=1069, type=14 contentsMap)
+    private val _castleAnimeScheduleDays = MutableStateFlow<List<com.example.data.castle.CastleCatalogBridge.CastleScheduleDay>>(emptyList())
+    val castleAnimeScheduleDays: StateFlow<List<com.example.data.castle.CastleCatalogBridge.CastleScheduleDay>> = _castleAnimeScheduleDays.asStateFlow()
+
+    private val _castleAnimeScheduleTitle = MutableStateFlow("Anime Updated Schedule")
+    val castleAnimeScheduleTitle: StateFlow<String> = _castleAnimeScheduleTitle.asStateFlow()
+
+    private val _castleAnimeScheduleInsertAfter = MutableStateFlow("")
+    val castleAnimeScheduleInsertAfter: StateFlow<String> = _castleAnimeScheduleInsertAfter.asStateFlow()
+
+    private val castleAnimeRowIds = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val _animeCollectionShelves = MutableStateFlow<List<com.example.data.moviebox.MobileFranchiseShelf>>(emptyList())
     val animeCollectionShelves: StateFlow<List<com.example.data.moviebox.MobileFranchiseShelf>> = _animeCollectionShelves.asStateFlow()
@@ -435,7 +510,6 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         genre = searchKey,
                         sort = "Hottest"
                     ).getOrNull()?.first.orEmpty()
-
                     filteredSubjects.ifEmpty {
                         com.example.data.moviebox.MovieBoxClient.search(searchKey).getOrNull().orEmpty()
                     }
@@ -445,7 +519,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     deduplicateSubjectsByBaseTitle(resolvedSubjects).map { it.toAnime(shelfHint = hint) }
                 }
             } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error loading ranked titles from MovieBox for $genreId (isCollection=$isCollection)", e)
+                Loge("AnimeViewModel", "Error loading ranked genre titles from MovieBox for $genreId (isCollection=$isCollection)", e)
                 _rankedGenreItems.value = emptyList()
             } finally {
                 _isLoadingRankedGenre.value = false
@@ -481,17 +555,90 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     private val _workerSimilarAnime = MutableStateFlow<List<Anime>>(emptyList())
     val workerSimilarAnime: StateFlow<List<Anime>> = _workerSimilarAnime.asStateFlow()
 
-    private var workerDetailsLoadJob: kotlinx.coroutines.Job? = null
-
     fun loadWorkerAnimeDetails(id: Int) {
-        workerDetailsLoadJob?.cancel()
-        workerDetailsLoadJob = viewModelScope.launch {
+        viewModelScope.launch {
             _isLoadingWorkerDetails.value = true
             _workerDetailsError.value = null
             _selectedWorkerAnime.value = null
             _localWatchlistItem.value = null
             _workerSimilarAnime.value = emptyList()
             _movieBoxDubs.value = emptyList()
+
+            // Castle Anime path inside MaQi's dedicated Inline-Player AnimeWorkerDetailsScreen
+            if (com.example.data.castle.CastleCatalogBridge.isCastleId(id)) {
+                try {
+                    var subject = com.example.data.castle.CastleCatalogBridge.resolve(id)
+                    if (subject == null) {
+                        val wl = repository.getAnimeFromDatabase(id)
+                        val cw = repository.getContinueWatchingById(id)
+                        val fallbackTitle = wl?.title ?: cw?.title
+                        if (!fallbackTitle.isNullOrBlank()) {
+                            val found = com.example.data.castle.CastleClient.search(fallbackTitle)
+                                .getOrNull()?.firstOrNull()
+                            if (found != null) {
+                                subject = found
+                                com.example.data.castle.CastleCatalogBridge.persistSubject(id, found)
+                            }
+                        }
+                    }
+
+                    if (subject == null) {
+                        _workerDetailsError.value = "Anime details could not be found."
+                        return@launch
+                    }
+
+                    val cachedDetail = com.example.data.castle.CastleCatalogBridge.resolveDetail(id)
+                    if (cachedDetail != null) {
+                        val mappedCached = with(com.example.data.castle.CastleCatalogBridge) {
+                            cachedDetail.toDetailedAnime(id)
+                        }
+                        _selectedWorkerAnime.value = mappedCached
+                        _movieBoxDubs.value = com.example.data.castle.CastleCatalogBridge.toDubVariants(cachedDetail)
+                        val recs = com.example.data.castle.CastleClient.getRecommendations(cachedDetail.subject.movieId)
+                        _workerSimilarAnime.value = with(com.example.data.castle.CastleCatalogBridge) {
+                            recs.map { it.toAnime() }
+                        }.ifEmpty {
+                            (_trendingAnime.value + _popularAnime.value).filter { it.id != id }.take(18)
+                        }
+                        checkLocalWatchlistStatus(id)
+                        return@launch
+                    }
+
+                    _selectedWorkerAnime.value = with(com.example.data.castle.CastleCatalogBridge) {
+                        subject.toAnime().copy(id = id)
+                    }
+                    checkLocalWatchlistStatus(id)
+
+                    com.example.data.castle.CastleClient.getDetail(subject.movieId).fold(
+                        onSuccess = { detail ->
+                            com.example.data.castle.CastleCatalogBridge.cacheDetail(id, detail)
+                            val detailedAnime = with(com.example.data.castle.CastleCatalogBridge) {
+                                detail.toDetailedAnime(id)
+                            }
+                            _selectedWorkerAnime.value = detailedAnime
+                            _movieBoxDubs.value = com.example.data.castle.CastleCatalogBridge.toDubVariants(detail)
+                            val recs = com.example.data.castle.CastleClient.getRecommendations(detail.subject.movieId)
+                            _workerSimilarAnime.value = with(com.example.data.castle.CastleCatalogBridge) {
+                                recs.map { it.toAnime() }
+                            }.ifEmpty {
+                                (_trendingAnime.value + _popularAnime.value).filter { it.id != id }.take(18)
+                            }
+                        },
+                        onFailure = { err ->
+                            Loge("AnimeViewModel", "Error fetching Castle anime details: $id", err)
+                            _workerSimilarAnime.value = (_trendingAnime.value + _popularAnime.value).filter { it.id != id }.take(18)
+                        }
+                    )
+                } catch (e: Exception) {
+                    Loge("AnimeViewModel", "Error loading Castle worker anime details: $id", e)
+                    if (_selectedWorkerAnime.value == null) {
+                        _workerDetailsError.value = "Unable to load anime details. Please retry."
+                    }
+                } finally {
+                    _isLoadingWorkerDetails.value = false
+                }
+                return@launch
+            }
 
             // MovieBox Anime path inside MaQi's dedicated Inline-Player AnimeWorkerDetailsScreen
             if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id)) {
@@ -937,8 +1084,13 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         isAnime: Boolean = false,
         endpoint: String? = null
     ) {
+        val isCastleMode = com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE
+        val currentMatchesSource = _seeAllItems.value.firstOrNull()?.let {
+            com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) == isCastleMode
+        } ?: true
         val isSameActiveOtt = !isAnime &&
             list.isEmpty() &&
+            currentMatchesSource &&
             _seeAllRankingId.value == null &&
             _seeAllStaffId.value == null &&
             _seeAllTitle.value.equals(title, ignoreCase = true) &&
@@ -964,7 +1116,6 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         val prefLang = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(title)
 
         if (isAnime) {
-            // 100% MovieBox Anime See All with live pagination
             val rawInitial = when {
                 list.isNotEmpty() -> list
                 !_animeCategories.value[title].isNullOrEmpty() -> _animeCategories.value[title].orEmpty()
@@ -972,21 +1123,27 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     it.key.equals(title, ignoreCase = true) || it.key.contains(title, ignoreCase = true)
                 }?.value.orEmpty()
             }
-            val resolvedInitial = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                items = rawInitial,
-                preferredLanguage = prefLang
-            )
+            val resolvedInitial = if (isCastleMode) {
+                rawInitial.distinctBy { it.id }
+            } else {
+                com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                    items = rawInitial,
+                    preferredLanguage = prefLang
+                )
+            }
             _seeAllItems.value = resolvedInitial
             _seeAllCurrentPage.value = 0
             _hasMoreSeeAll.value = true
             _seeAllError.value = null
-            // Only fetch immediately when opening an empty category/chip; never auto-refresh populated shelves on open
             if (resolvedInitial.isEmpty()) {
                 refreshSeeAllList()
             }
         } else {
-            // Home categories & OTT screens: 100% MovieBox (Zero TMDB calls)
-            val isOttScreen = isOfficialMovieBoxOttPlatform(title) || isMappedCustomOttPlatform(title)
+            val isOttScreen = if (isCastleMode) {
+                com.example.data.castle.CastleClient.resolveOttPlatformId(title) != null
+            } else {
+                isOfficialMovieBoxOttPlatform(title) || isMappedCustomOttPlatform(title)
+            }
             val rawInitial = if (isOttScreen && list.isEmpty()) {
                 emptyList()
             } else {
@@ -998,17 +1155,20 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     }?.value.orEmpty()
                 }
             }
-            val resolvedInitial = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                items = rawInitial,
-                preferredLanguage = prefLang
-            )
+            val resolvedInitial = if (isCastleMode) {
+                rawInitial.distinctBy { it.id }
+            } else {
+                com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                    items = rawInitial,
+                    preferredLanguage = prefLang
+                )
+            }
             val capped = resolvedInitial.take(120)
             _seeAllItems.value = capped
             _seeAllCurrentPage.value = 0
-            _hasMoreSeeAll.value = capped.size < 120
+            _hasMoreSeeAll.value = isOttScreen || (!isCastleMode && capped.size < 120) || (isCastleMode && capped.isEmpty())
             _seeAllError.value = null
 
-            // Only fetch page 1 immediately for OTT screens or empty category shortcuts; keep populated shelves steady on open
             if (isOttScreen || capped.isEmpty()) {
                 refreshSeeAllList()
             }
@@ -1250,6 +1410,89 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         staffId: String?,
         page: Int
     ): Pair<List<Anime>, Boolean> {
+        val isCastleMode = com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE
+        if (isCastleMode && rankingId.isNullOrBlank() && staffId.isNullOrBlank()) {
+            val lower = title.trim().lowercase()
+            if (isAnime) {
+                val mappedRowId = castleAnimeRowIds[title]
+                    ?: castleAnimeRowIds.entries.firstOrNull { it.key.equals(title, ignoreCase = true) }?.value
+                if (!mappedRowId.isNullOrBlank()) {
+                    val rawRow = com.example.data.castle.CastleClient.getCategoryContent(
+                        categoryId = mappedRowId,
+                        page = page,
+                        size = 30
+                    )
+                    if (rawRow.isNotEmpty()) {
+                        val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                            rawRow.map { it.toAnime() }.distinctBy { it.id }
+                        }
+                        return mapped to (rawRow.size >= 20)
+                    }
+                }
+                val genreId = when {
+                    lower.contains("action") -> com.example.data.castle.CastleClient.GENRE_IDS["action"]
+                    lower.contains("comedy") -> com.example.data.castle.CastleClient.GENRE_IDS["comedy"]
+                    lower.contains("thriller") || lower.contains("mystery") -> com.example.data.castle.CastleClient.GENRE_IDS["thriller"]
+                    lower.contains("drama") || lower.contains("romance") -> com.example.data.castle.CastleClient.GENRE_IDS["drama"]
+                    else -> null
+                }
+                val raw = com.example.data.castle.CastleClient.getByCondition(
+                    typeId = 5,
+                    genreId = genreId,
+                    page = page,
+                    size = 30
+                )
+                val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                    raw.map { it.toAnime() }.distinctBy { it.id }
+                }
+                return mapped to (raw.size >= 20)
+            }
+
+            // 1. All 6 real Castle OTT platforms (Netflix=5, Hotstar=19, Prime=22, Zee5=20, MX=9, Crunchyroll=26)
+            val castleOttId = com.example.data.castle.CastleClient.resolveOttPlatformId(title)
+            if (castleOttId != null) {
+                val raw = com.example.data.castle.CastleClient.getOttContent(
+                    platformId = castleOttId,
+                    page = page,
+                    size = 30
+                )
+                val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                    raw.map { it.toAnime() }.distinctBy { it.id }
+                }
+                return mapped to (raw.size >= 20)
+            }
+
+            // 2. Paginated Castle category shelves (Movies=2, Series=1, Anime=5)
+            val castleTypeId = when {
+                lower == "popular movies" || lower == "trending movies" || lower == "movies" || lower == "all movies" || lower.contains("watch popular movies") -> 2
+                lower == "popular series" || lower == "popular web series" || lower == "popular webseries" || lower == "series" || lower == "all series" -> 1
+                lower == "anime" || lower.contains("trending anime") -> 5
+                else -> null
+            }
+            if (castleTypeId != null) {
+                val raw = com.example.data.castle.CastleClient.getCategoryList(
+                    typeId = castleTypeId,
+                    page = page,
+                    size = 30
+                )
+                val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                    raw.map { it.toAnime() }.distinctBy { it.id }
+                }
+                return mapped to (raw.size >= 20)
+            }
+
+            // 3. Fixed Castle home rows: never inject fake MovieBox results on See All
+            val localRow = if (page == 1) {
+                _homeCategories.value[title]
+                    ?: _homeCategories.value.entries.firstOrNull {
+                        it.key.equals(title, ignoreCase = true)
+                    }?.value.orEmpty()
+            } else {
+                emptyList()
+            }
+            return localRow.distinctBy { it.id } to false
+        }
+
         val prefLang = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(title)
         return when {
             !rankingId.isNullOrBlank() -> {
@@ -1356,10 +1599,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     backendHasMore = pageHasMore
                     lastRawNotEmpty = nextItems.isNotEmpty()
                     if (!lastRawNotEmpty) break
-                    mergedList = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                        items = mergedList + nextItems,
-                        preferredLanguage = prefLang
-                    )
+                    mergedList = if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                        (mergedList + nextItems).distinctBy { it.id }
+                    } else {
+                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                            items = mergedList + nextItems,
+                            preferredLanguage = prefLang
+                        )
+                    }
                 }
 
                 val finalList = if (!isAnime && mergedList.size > 120) mergedList.take(120) else mergedList
@@ -1434,19 +1681,32 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     isAnime -> {
                         val existing = _animeCategories.value[title].orEmpty()
-                        refreshedItems = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            items = existing + mappedRemote,
-                            preferredLanguage = prefLang
-                        )
+                        refreshedItems = if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                            (existing + mappedRemote).distinctBy { it.id }
+                        } else {
+                            com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                items = existing + mappedRemote,
+                                preferredLanguage = prefLang
+                            )
+                        }
                         computedHasMore = remoteHasMore && refreshedItems.isNotEmpty()
                     }
                     else -> {
-                        val isOttScreen = isOfficialMovieBoxOttPlatform(title) || isMappedCustomOttPlatform(title)
+                        val isCastleMode = com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE
+                        val isOttScreen = if (isCastleMode) {
+                            com.example.data.castle.CastleClient.resolveOttPlatformId(title) != null
+                        } else {
+                            isOfficialMovieBoxOttPlatform(title) || isMappedCustomOttPlatform(title)
+                        }
                         val existingShelf = if (isOttScreen) emptyList() else _homeCategories.value[title].orEmpty()
-                        refreshedItems = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            items = existingShelf + mappedRemote,
-                            preferredLanguage = prefLang
-                        )
+                        refreshedItems = if (isCastleMode) {
+                            (existingShelf + mappedRemote).distinctBy { it.id }
+                        } else {
+                            com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                items = existingShelf + mappedRemote,
+                                preferredLanguage = prefLang
+                            )
+                        }
                         computedHasMore = remoteHasMore && refreshedItems.isNotEmpty()
                     }
                 }
@@ -1689,6 +1949,105 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
+                // Route Home category hub tabs to Castle endpoints when Castle mode is active
+                if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleTypeId = when (tab) {
+                        com.example.data.moviebox.HomeCategoryTab.MOVIES,
+                        com.example.data.moviebox.HomeCategoryTab.HINDI,
+                        com.example.data.moviebox.HomeCategoryTab.TAMIL,
+                        com.example.data.moviebox.HomeCategoryTab.TELUGU,
+                        com.example.data.moviebox.HomeCategoryTab.INDIAN -> 2
+                        com.example.data.moviebox.HomeCategoryTab.SERIES,
+                        com.example.data.moviebox.HomeCategoryTab.SHORT_TV -> 1
+                        com.example.data.moviebox.HomeCategoryTab.KIDS -> 5
+                        else -> 0
+                    }
+                    val activeFilter = (_homeCategoryFeeds.value[tab] ?: com.example.data.moviebox.CategoryFeedState()).languageFilter
+                    val mappedGenreId = activeFilter.genre?.lowercase()?.let { com.example.data.castle.CastleClient.GENRE_IDS[it] }
+                    val effectiveTypeId = when {
+                        tab.isLanguageCatalogTab && activeFilter.mediaType == "TV/Series" -> 1
+                        tab.isLanguageCatalogTab && activeFilter.mediaType == "Anime" -> 5
+                        else -> castleTypeId
+                    }
+
+                    if (page == 1) {
+                        val sections = if (!tab.isLanguageCatalogTab && effectiveTypeId in listOf(0, 1, 2, 5)) {
+                            com.example.data.castle.CastleClient.getCategorySections(effectiveTypeId, page = 1)
+                        } else emptyList()
+                        val rawList = if (tab.isLanguageCatalogTab) {
+                            com.example.data.castle.CastleClient.getByCondition(
+                                typeId = effectiveTypeId.takeIf { it > 0 },
+                                genreId = mappedGenreId,
+                                page = 1,
+                                size = 40
+                            )
+                        } else if (tab == com.example.data.moviebox.HomeCategoryTab.INDIAN) {
+                            com.example.data.castle.CastleClient.getHomeSections(1)
+                                .filter { s ->
+                                    s.title.contains("Bollywood", ignoreCase = true) ||
+                                        s.title.contains("Tollywood", ignoreCase = true) ||
+                                        s.title.contains("Indian", ignoreCase = true) ||
+                                        s.title.contains("WebSeries", ignoreCase = true)
+                                }.flatMap { it.items }
+                                .ifEmpty { com.example.data.castle.CastleClient.getCategoryList(2, page = 1, size = 40) }
+                        } else {
+                            sections.flatMap { it.items }.ifEmpty {
+                                com.example.data.castle.CastleClient.getCategoryList(effectiveTypeId, page = 1, size = 40)
+                            }
+                        }
+
+                        val shelves = LinkedHashMap<String, List<Anime>>()
+                        sections.filter { it.type != "BANNER" }.forEach { sec ->
+                            val mappedSec = with(com.example.data.castle.CastleCatalogBridge) {
+                                sec.items.map { it.toAnime() }.distinctBy { it.id }
+                            }
+                            if (mappedSec.size >= 2) shelves[sec.title] = mappedSec
+                        }
+                        val mappedItems = with(com.example.data.castle.CastleCatalogBridge) {
+                            rawList.map { it.toAnime() }.distinctBy { it.id }
+                        }
+                        val hero = sections.firstOrNull { it.type == "BANNER" }?.items.orEmpty()
+                            .let { list ->
+                                with(com.example.data.castle.CastleCatalogBridge) { list.map { it.toAnime() }.distinctBy { it.id } }
+                            }
+                            .ifEmpty { mappedItems.take(8) }
+
+                        updateHomeCategoryFeed(tab) { state ->
+                            state.copy(
+                                heroItems = if (tab.hasHeroBanner) hero else emptyList(),
+                                shelves = if (tab.isLanguageCatalogTab) emptyMap() else shelves,
+                                items = mappedItems,
+                                currentPage = 1,
+                                hasMore = mappedItems.size >= 20,
+                                isLoading = false,
+                                isLoadingMore = false,
+                                errorMessage = if (mappedItems.isEmpty() && shelves.isEmpty()) "No Castle ${tab.label} titles found." else null
+                            )
+                        }
+                    } else {
+                        val nextRaw = com.example.data.castle.CastleClient.getByCondition(
+                            typeId = effectiveTypeId.takeIf { it > 0 },
+                            genreId = mappedGenreId,
+                            page = page,
+                            size = 30
+                        )
+                        val mappedMore = with(com.example.data.castle.CastleCatalogBridge) {
+                            nextRaw.map { it.toAnime() }.distinctBy { it.id }
+                        }
+                        updateHomeCategoryFeed(tab) { state ->
+                            val merged = (state.items + mappedMore).distinctBy { it.id }
+                            state.copy(
+                                items = merged,
+                                currentPage = page,
+                                hasMore = mappedMore.isNotEmpty() && merged.size > state.items.size,
+                                isLoading = false,
+                                isLoadingMore = false
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
                 // =============================================================
                 // A. LANGUAGE FILTER CATALOG TABS (Hindi / Tamil / Telugu)
                 // Direct filterable 3-column catalog — no hero banner
@@ -2124,14 +2483,29 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMoreAllAnimeGrid() {
         if (_isLoadingMoreAnimeGrid.value || !animeAllGridHasMore) return
-        if (_allAnimationAnime.value.size >= 150) {
-            animeAllGridHasMore = false
-            return
-        }
         _isLoadingMoreAnimeGrid.value = true
         viewModelScope.launch {
             try {
                 val nextPage = animeAllGridPage + 1
+                if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleMore = com.example.data.castle.CastleClient.getCategoryList(
+                        typeId = 5,
+                        page = nextPage,
+                        size = 40
+                    )
+                    val mappedCastle = with(com.example.data.castle.CastleCatalogBridge) {
+                        castleMore.map { it.toAnime() }.distinctBy { it.id }
+                    }
+                    if (mappedCastle.isNotEmpty()) {
+                        val merged = (_allAnimationAnime.value + mappedCastle).distinctBy { it.id }
+                        animeAllGridHasMore = merged.size > _allAnimationAnime.value.size
+                        _allAnimationAnime.value = merged
+                        animeAllGridPage = nextPage
+                    } else {
+                        animeAllGridHasMore = false
+                    }
+                    return@launch
+                }
                 val res = com.example.data.moviebox.MovieBoxClient.fetchFilteredCatalog(
                     channelId = 1006,
                     page = nextPage,
@@ -2144,18 +2518,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         deduplicateSubjectsByBaseTitle(subjects).map { it.toAnime(shelfHint = "Anime") }
                     }
                     if (mapped.isNotEmpty()) {
-                        val merged = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                        _allAnimationAnime.value = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
                             items = _allAnimationAnime.value + mapped
                         )
-                        val addedNew = merged.size > _allAnimationAnime.value.size
-                        _allAnimationAnime.value = merged
                         animeAllGridPage = nextPage
-                        animeAllGridHasMore = hasMore && (addedNew || nextPage <= 4)
-                    } else {
-                        animeAllGridHasMore = false
                     }
-                }.onFailure {
-                    animeAllGridHasMore = false
+                    animeAllGridHasMore = hasMore && mapped.isNotEmpty()
                 }
             } catch (_: Exception) {
                 // Keep existing items smoothly
@@ -2368,13 +2736,21 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAnimeCatalogData(forceRefresh: Boolean = false) {
         viewModelScope.launch {
-            animeCacheHydrationJob?.join()
-            val hasValidCache = _trendingAnime.value.isNotEmpty() || _animeCategories.value.isNotEmpty()
+            initialCacheHydrationJob?.join()
+            val sourceMode = com.example.data.castle.ContentSourceManager.mode.value
+            val hasValidCache = if (sourceMode == com.example.data.castle.ContentSourceMode.CASTLE) {
+                _trendingAnime.value.any { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) }
+            } else {
+                _trendingAnime.value.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
+                    _animeCategories.value.isNotEmpty()
+            }
             if (!hasValidCache) {
                 _isLoadingAnime.value = true
             } else {
                 _isLoadingAnime.value = false
-                if (!forceRefresh && animeHydratedFreshFromDisk) {
+                val needsCastleScheduleHydration = sourceMode == com.example.data.castle.ContentSourceMode.CASTLE &&
+                    _castleAnimeScheduleDays.value.isEmpty()
+                if (!forceRefresh && animeHydratedFreshFromDisk && !needsCastleScheduleHydration) {
                     return@launch
                 }
             }
@@ -2382,6 +2758,15 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 if (isOffline.value && hasValidCache) {
                     _isLoadingAnime.value = false
+                    return@launch
+                }
+
+                // Pure Castle Anime endpoint path (NO MovieBox backup in CASTLE mode)
+                if (sourceMode == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleLoaded = loadAndApplyCastleAnimeCatalog()
+                    if (!castleLoaded) {
+                        _animeError.value = "Castle Anime catalog unavailable. Check connection or switch source."
+                    }
                     return@launch
                 }
 
@@ -2523,19 +2908,23 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             collectionShelves = mappedCollections,
                             categories = shelves,
                             trendingAnime = primaryTrending,
-                            popularAnime = _popularAnime.value,
+                            popularAnime = latest.ifEmpty { allPool.drop(6).take(24) },
                             allAnimation = mergeAllAnime.take(60),
                             filterChips = mappedFilterChips,
-                            cacheVersion = 2,
                             timestamp = System.currentTimeMillis()
                         )
                     )
+                } else if (sourceMode == com.example.data.castle.ContentSourceMode.AUTO) {
+                    val backupLoaded = loadAndApplyCastleAnimeCatalog()
+                    if (!backupLoaded && _trendingAnime.value.isEmpty()) {
+                        _animeError.value = "Unable to load Anime catalog. Check your connection and tap Retry."
+                    }
                 } else if (_trendingAnime.value.isEmpty()) {
                     _animeError.value = "Unable to load Anime catalog. Check your connection and tap Retry."
                 }
                 _tmdbAnimeList.value = emptyList()
             } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error loading MovieBox anime catalog", e)
+                Loge("AnimeViewModel", "Error loading anime catalog", e)
                 if (_trendingAnime.value.isEmpty() && _animeCategories.value.isEmpty()) {
                     _animeError.value = "Unable to load Anime catalog. Tap to retry."
                 }
@@ -2543,6 +2932,52 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoadingAnime.value = false
             }
         }
+    }
+
+    private suspend fun loadAndApplyCastleAnimeCatalog(): Boolean {
+        val home2Sections = com.example.data.castle.CastleClient.getCategorySections(categoryId = 5, page = 1)
+        val feed = if (home2Sections.isNotEmpty()) {
+            com.example.data.castle.CastleCatalogBridge.buildAnimeFeedFromSections(home2Sections)
+        } else {
+            val rawAnime = com.example.data.castle.CastleClient.getCategoryList(typeId = 5, page = 1, size = 80)
+            if (rawAnime.isEmpty()) return false
+            com.example.data.castle.CastleCatalogBridge.buildAnimeFeed(rawAnime)
+        }
+        if (feed.categories.isEmpty() && feed.allAnimation.isEmpty() && feed.scheduleDays.isEmpty()) return false
+
+        castleAnimeRowIds.clear()
+        castleAnimeRowIds.putAll(feed.rowIds)
+        _castleAnimeScheduleTitle.value = feed.scheduleTitle
+        _castleAnimeScheduleInsertAfter.value = feed.scheduleInsertAfterTitle
+        _castleAnimeScheduleDays.value = feed.scheduleDays
+
+        animeAllGridPage = 1
+        animeAllGridHasMore = feed.allAnimation.size >= 40
+        _animeHeroItems.value = feed.heroItems
+        _tabbedAnimeRankings.value = emptyMap()
+        _animeCollectionShelves.value = emptyList()
+        _animeFilterChips.value = emptyList()
+        _trendingAnime.value = feed.trendingAnime
+        _popularAnime.value = feed.popularAnime
+        _featuredAnime.value = feed.heroItems.firstOrNull() ?: feed.trendingAnime.firstOrNull()
+        _animeCategories.value = feed.categories
+        _allAnimationAnime.value = feed.allAnimation
+        _tmdbAnimeList.value = emptyList()
+        _animeError.value = null
+        animeHydratedFreshFromDisk = true
+        homeContentCache.saveAnimeToDisk(
+            com.example.data.local.AnimeCachedData(
+                heroItems = feed.heroItems,
+                tabbedRankings = emptyMap(),
+                collectionShelves = emptyList(),
+                categories = feed.categories,
+                trendingAnime = feed.trendingAnime,
+                popularAnime = feed.popularAnime,
+                allAnimation = feed.allAnimation.take(60),
+                timestamp = System.currentTimeMillis()
+            )
+        )
+        return true
     }
 
     fun refreshAnimeScreenData() {
@@ -2556,8 +2991,15 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         _animeError.value = null
         viewModelScope.launch {
             try {
-                com.example.data.moviebox.MovieBoxClient.ensureGuestSession(forceRefresh = true)
-                loadAnimeCatalogData(forceRefresh = true)
+                if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleOk = loadAndApplyCastleAnimeCatalog()
+                    if (!castleOk && _trendingAnime.value.isEmpty() && _animeCategories.value.isEmpty()) {
+                        _animeError.value = "Castle Anime catalog unavailable. Check connection or switch source."
+                    }
+                } else {
+                    com.example.data.moviebox.MovieBoxClient.ensureGuestSession(forceRefresh = true)
+                    loadAnimeCatalogData(forceRefresh = true)
+                }
             } catch (e: Exception) {
                 Loge("AnimeViewModel", "Error refreshing anime catalog", e)
             } finally {
@@ -2577,9 +3019,11 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        // Initialize MovieBox engine & subject persistence before any catalog or search calls
+        // Initialize MovieBox + Castle multi-source engines & subject persistence before any catalog or search calls
+        com.example.data.castle.ContentSourceManager.init(application.applicationContext)
         com.example.data.moviebox.MovieBoxClient.init(application.applicationContext)
         com.example.data.moviebox.MovieBoxCatalogBridge.init(application.applicationContext)
+        com.example.data.castle.CastleCatalogBridge.init(application.applicationContext)
 
         // Step 1: Immediate local persistent cache hydration (0ms instant startup)
         initialCacheHydrationJob = hydrateFromLocalCache()
@@ -2591,6 +3035,21 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         cleanupSeededContinueWatching()
         setupSearchDebounce()
         setupAnimeSearchDebounce()
+
+        // Reload BOTH Home & Anime catalogs immediately when user switches source mode (Quick Bar or Profile Settings)
+        lastAppliedSourceMode = com.example.data.castle.ContentSourceManager.mode.value
+        viewModelScope.launch {
+            com.example.data.castle.ContentSourceManager.mode
+                .drop(1)
+                .collect { newMode ->
+                    if (newMode != lastAppliedSourceMode) {
+                        lastAppliedSourceMode = newMode
+                        clearProviderVolatileStateForSwitch()
+                        loadHomeScreenData(forceRefresh = true)
+                        loadAnimeCatalogData(forceRefresh = true)
+                    }
+                }
+        }
 
         // Handle offline cached search load automatically on signal loss
         viewModelScope.launch {
@@ -2606,34 +3065,55 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Instantly hydrates Home, Anime, and Category Hubs from persistent MovieBox GZIP disk cache
-     * in independent parallel coroutines on Dispatchers.IO so cold start renders instantly without
-     * Anime waiting for Home or vice versa. Heavy base-title dedup runs only on live network fetches.
+     * in parallel on Dispatchers.IO so cold start renders full UI in ~15-30ms without spinners.
      */
     private fun hydrateFromLocalCache(): kotlinx.coroutines.Job {
-        val homeJob = viewModelScope.launch(Dispatchers.IO) {
+        return viewModelScope.launch(Dispatchers.IO) {
             try {
-                val cachedHome = homeContentCache.loadFromDisk()
-                val filteredHomeCategories = cachedHome?.homeCategories?.filterKeys { key ->
-                    !key.contains("Nollywood", ignoreCase = true) && !key.contains("Bet+", ignoreCase = true)
-                }.orEmpty()
-                val isMovieBoxCache = cachedHome != null && (
-                    cachedHome.trendingHome.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
-                    cachedHome.heroItems.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
-                    filteredHomeCategories.values.any { list -> list.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } }
-                )
-                if (isMovieBoxCache && cachedHome != null) {
+                val homeDef = async { homeContentCache.loadFromDisk() }
+                val animeDef = async { homeContentCache.loadAnimeFromDisk() }
+                val hubsDef = async { homeContentCache.loadCategoryHubsFromDisk() }
+
+                val cachedHome = homeDef.await()
+                val hasForeignJunkCache = cachedHome?.homeCategories?.keys?.any {
+                    it.contains("Nollywood", ignoreCase = true) || it.contains("Bet+", ignoreCase = true)
+                } == true
+                val activeMode = com.example.data.castle.ContentSourceManager.mode.value
+                val wantCastleCache = activeMode == com.example.data.castle.ContentSourceMode.CASTLE
+                val cacheHasCastle = cachedHome?.let { ch ->
+                    ch.trendingHome.any { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) } ||
+                        ch.heroItems.any { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) }
+                } == true
+                val cacheHasMovieBox = cachedHome?.let { ch ->
+                    ch.trendingHome.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
+                        ch.heroItems.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
+                        ch.homeCategories.values.any { list -> list.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } }
+                } == true
+                val isValidProviderCache = cachedHome != null && !hasForeignJunkCache &&
+                    if (wantCastleCache) cacheHasCastle else cacheHasMovieBox
+                if (isValidProviderCache && cachedHome != null) {
                     with(com.example.data.moviebox.MovieBoxCatalogBridge) {
                         registerAllFromCached(cachedHome.trendingHome)
                         registerAllFromCached(cachedHome.popularMovies)
                         registerAllFromCached(cachedHome.popularTvShows)
                         registerAllFromCached(cachedHome.heroItems)
                         registerAllFromCached(cachedHome.mostTrendingGrid)
-                        filteredHomeCategories.values.forEach { registerAllFromCached(it) }
+                        cachedHome.homeCategories.values.forEach { registerAllFromCached(it) }
+                        cachedHome.tabbedMovieShelves.values.forEach { registerAllFromCached(it) }
+                        cachedHome.tabbedSeriesShelves.values.forEach { registerAllFromCached(it) }
+                    }
+                    with(com.example.data.castle.CastleCatalogBridge) {
+                        registerAllFromCached(cachedHome.trendingHome)
+                        registerAllFromCached(cachedHome.popularMovies)
+                        registerAllFromCached(cachedHome.popularTvShows)
+                        registerAllFromCached(cachedHome.heroItems)
+                        registerAllFromCached(cachedHome.mostTrendingGrid)
+                        cachedHome.homeCategories.values.forEach { registerAllFromCached(it) }
                         cachedHome.tabbedMovieShelves.values.forEach { registerAllFromCached(it) }
                         cachedHome.tabbedSeriesShelves.values.forEach { registerAllFromCached(it) }
                     }
 
-                    val rebuiltSections = filteredHomeCategories.keys.mapIndexed { idx, title ->
+                    val rebuiltSections = cachedHome.homeCategories.keys.mapIndexed { idx, title ->
                         com.example.data.api.DynamicHomeSection(
                             id = "mb_cached_$idx",
                             title = title,
@@ -2646,16 +3126,18 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             show_in_tabs = true
                         )
                     }
-                    val cleanTrendingHome = cachedHome.trendingHome.distinctBy { it.id }
-                    val cleanPopularMovies = cachedHome.popularMovies.distinctBy { it.id }
-                    val cleanHeroHome = cachedHome.heroItems.distinctBy { it.id }
-                    val cleanHomeCategories = filteredHomeCategories.mapValues { (_, list) ->
-                        list.distinctBy { it.id }
+                    val cleanTrendingHome = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedHome.trendingHome)
+                    val cleanPopularMovies = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedHome.popularMovies)
+                    val cleanHeroHome = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedHome.heroItems)
+                    val cleanHomeCategories = cachedHome.homeCategories.mapValues { (title, list) ->
+                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                            items = list,
+                            preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(title)
+                        )
                     }
-                    val cachedTv = cachedHome.popularTvShows
-                        .ifEmpty { cleanTrendingHome.filter { !it.isMovie } }
-                        .distinctBy { it.id }
-
+                    val cachedTv = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                        cachedHome.popularTvShows.ifEmpty { cleanTrendingHome.filter { !it.isMovie } }
+                    )
                     _trendingHome.value = cleanTrendingHome
                     _popularMovies.value = cleanPopularMovies
                     _popularTvShows.value = cachedTv
@@ -2663,21 +3145,6 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     _homeSections.value = rebuiltSections
                     if (cleanHeroHome.isNotEmpty()) {
                         _heroItems.value = cleanHeroHome
-                    }
-                    if (cachedHome.collectionShelves.isNotEmpty()) {
-                        _homeCollectionShelves.value = cachedHome.collectionShelves
-                    }
-                    if (cachedHome.rankingCharts.isNotEmpty()) {
-                        _indiaRankingCharts.value = cachedHome.rankingCharts.map { it.id to it.name }
-                    }
-                    if (cachedHome.stars.isNotEmpty()) {
-                        _indianStars.value = cachedHome.stars
-                    }
-                    if (cachedHome.mostTrendingGrid.isNotEmpty()) {
-                        _mostTrendingGridItems.value = cachedHome.mostTrendingGrid.distinctBy { it.id }
-                    }
-                    if (cachedHome.everyoneSearchTerms.isNotEmpty()) {
-                        _everyoneSearchTerms.value = cachedHome.everyoneSearchTerms
                     }
                     seedHomeInteractiveShelves(
                         feed = com.example.data.moviebox.MovieBoxHomeFeedData(
@@ -2692,28 +3159,61 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         fromCache = true
                     )
                     if (cachedHome.tabbedMovieShelves.isNotEmpty()) {
-                        _tabbedMovieShelves.value = cachedHome.tabbedMovieShelves.mapValues { (_, list) ->
-                            list.distinctBy { it.id }
+                        _tabbedMovieShelves.value = cachedHome.tabbedMovieShelves.mapValues { (tabName, list) ->
+                            com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                items = list,
+                                preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName)
+                            )
                         }
                     }
                     if (cachedHome.tabbedSeriesShelves.isNotEmpty()) {
-                        _tabbedSeriesShelves.value = cachedHome.tabbedSeriesShelves.mapValues { (_, list) ->
-                            list.distinctBy { it.id }
+                        _tabbedSeriesShelves.value = cachedHome.tabbedSeriesShelves.mapValues { (tabName, list) ->
+                            com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                items = list,
+                                preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName)
+                            )
                         }
+                    }
+                    if (cachedHome.collectionShelves.isNotEmpty()) {
+                        _homeCollectionShelves.value = cachedHome.collectionShelves
+                    }
+                    if (cachedHome.rankingCharts.isNotEmpty()) {
+                        _indiaRankingCharts.value = cachedHome.rankingCharts.map { it.id to it.name }
+                    }
+                    if (cachedHome.stars.isNotEmpty()) {
+                        _indianStars.value = cachedHome.stars
+                    }
+                    if (cachedHome.mostTrendingGrid.isNotEmpty()) {
+                        _mostTrendingGridItems.value = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                            cachedHome.mostTrendingGrid
+                        )
+                    }
+                    if (cachedHome.everyoneSearchTerms.isNotEmpty()) {
+                        _everyoneSearchTerms.value = cachedHome.everyoneSearchTerms
                     }
                     homeHydratedFreshFromDisk = homeContentCache.isHomeCacheFresh(cachedHome)
                     _isLoadingHome.value = false
                 }
-            } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error hydrating Home from local cache", e)
-            }
-        }
 
-        // Hydrate Anime Tab snapshot independently so Anime renders instantly without waiting for Home
-        animeCacheHydrationJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val cachedAnime = homeContentCache.loadAnimeFromDisk()
-                if (cachedAnime != null && (cachedAnime.trendingAnime.isNotEmpty() || cachedAnime.categories.isNotEmpty())) {
+                // Hydrate Anime Tab snapshot only if it matches the currently active endpoint mode
+                val cachedAnime = animeDef.await()
+                val animeCacheMatchesMode = cachedAnime != null && (
+                    if (wantCastleCache) {
+                        cachedAnime.trendingAnime.any { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) }
+                    } else {
+                        cachedAnime.trendingAnime.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } ||
+                            cachedAnime.categories.values.any { l -> l.any { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) } }
+                    }
+                )
+                if (animeCacheMatchesMode && cachedAnime != null && (cachedAnime.trendingAnime.isNotEmpty() || cachedAnime.categories.isNotEmpty())) {
+                    with(com.example.data.castle.CastleCatalogBridge) {
+                        registerAllFromCached(cachedAnime.heroItems)
+                        registerAllFromCached(cachedAnime.trendingAnime)
+                        registerAllFromCached(cachedAnime.popularAnime)
+                        registerAllFromCached(cachedAnime.allAnimation)
+                        cachedAnime.tabbedRankings.values.forEach { registerAllFromCached(it) }
+                        cachedAnime.categories.values.forEach { registerAllFromCached(it) }
+                    }
                     with(com.example.data.moviebox.MovieBoxCatalogBridge) {
                         registerAllFromCached(cachedAnime.heroItems)
                         registerAllFromCached(cachedAnime.trendingAnime)
@@ -2722,36 +3222,35 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         cachedAnime.tabbedRankings.values.forEach { registerAllFromCached(it) }
                         cachedAnime.categories.values.forEach { registerAllFromCached(it) }
                     }
-                    val cleanAnimeHero = cachedAnime.heroItems.distinctBy { it.id }
-                    val cleanAnimeTrending = cachedAnime.trendingAnime.distinctBy { it.id }
-                    val cleanAnimePopular = cachedAnime.popularAnime.distinctBy { it.id }
-                    val cleanAnimeAll = cachedAnime.allAnimation.distinctBy { it.id }
+                    val cleanAnimeHero = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.heroItems)
+                    val cleanAnimeTrending = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.trendingAnime)
+                    val cleanAnimePopular = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.popularAnime)
+                    val cleanAnimeAll = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(cachedAnime.allAnimation)
                     _animeHeroItems.value = cleanAnimeHero
-                    _tabbedAnimeRankings.value = cachedAnime.tabbedRankings.mapValues { (_, list) ->
-                        list.distinctBy { it.id }
+                    _tabbedAnimeRankings.value = cachedAnime.tabbedRankings.mapValues { (tabName, list) ->
+                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                            items = list,
+                            preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName)
+                        )
                     }
                     _animeCollectionShelves.value = cachedAnime.collectionShelves
                     _animeFilterChips.value = cachedAnime.filterChips
                     _trendingAnime.value = cleanAnimeTrending
                     _popularAnime.value = cleanAnimePopular
                     _featuredAnime.value = cleanAnimeHero.firstOrNull() ?: cleanAnimeTrending.firstOrNull()
-                    _animeCategories.value = cachedAnime.categories.mapValues { (_, list) ->
-                        list.distinctBy { it.id }
+                    _animeCategories.value = cachedAnime.categories.mapValues { (title, list) ->
+                        com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                            items = list,
+                            preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(title)
+                        )
                     }
                     _allAnimationAnime.value = cleanAnimeAll
-                    animeAllGridHasMore = true
-                    animeHydratedFreshFromDisk = homeContentCache.isAnimeCacheFresh(cachedAnime) && cachedAnime.cacheVersion >= 2
+                    animeHydratedFreshFromDisk = homeContentCache.isAnimeCacheFresh(cachedAnime)
                     _isLoadingAnime.value = false
                 }
-            } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error hydrating Anime from local cache", e)
-            }
-        }
 
-        // Hydrate Category Hub tabs in parallel (Movie, TV, ShortTV, Indian, Hindi, Tamil, Telugu, Anime sub-tabs)
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val cachedHubs = homeContentCache.loadCategoryHubsFromDisk()
+                // Hydrate Category Hub tabs (Movie, TV, ShortTV, Indian, Hindi, Tamil, Telugu, Anime sub-tabs)
+                val cachedHubs = hubsDef.await()
                 if (cachedHubs.isNotEmpty()) {
                     val homeHubs = _homeCategoryFeeds.value.toMutableMap()
                     val animeHubs = _animeFilterFeeds.value.toMutableMap()
@@ -2763,16 +3262,33 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             entry.shelves.values.forEach { registerAllFromCached(it) }
                             entry.multiTabRankings.forEach { r -> r.tabs.values.forEach { registerAllFromCached(it) } }
                         }
+                        val hubPrefLang = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(key)
                         val state = com.example.data.moviebox.CategoryFeedState(
-                            heroItems = entry.heroItems.distinctBy { it.id },
-                            shelves = entry.shelves.mapValues { (_, sList) -> sList.distinctBy { it.id } },
-                            items = entry.items.distinctBy { it.id },
+                            heroItems = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                items = entry.heroItems,
+                                preferredLanguage = hubPrefLang
+                            ),
+                            shelves = entry.shelves.mapValues { (sTitle, sList) ->
+                                com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                    items = sList,
+                                    preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(sTitle) ?: hubPrefLang
+                                )
+                            },
+                            items = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                items = entry.items,
+                                preferredLanguage = hubPrefLang
+                            ),
                             currentPage = entry.currentPage.coerceAtLeast(1),
                             hasMore = entry.hasMore,
                             isLoading = false,
                             officialFilterChips = entry.officialFilterChips,
                             multiTabRankings = entry.multiTabRankings.map { r ->
-                                r.title to r.tabs.mapValues { (_, tabList) -> tabList.distinctBy { it.id } }
+                                r.title to r.tabs.mapValues { (tabName, tabList) ->
+                                    com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                        items = tabList,
+                                        preferredLanguage = com.example.data.moviebox.MovieBoxCatalogBridge.detectExplicitLanguage(tabName) ?: hubPrefLang
+                                    )
+                                }
                             },
                             customStars = entry.customStars,
                             collectionShelves = entry.collectionShelves
@@ -2793,19 +3309,13 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     if (animeHubs.isNotEmpty()) _animeFilterFeeds.value = animeHubs
                 }
             } catch (e: Exception) {
-                Loge("AnimeViewModel", "Error hydrating category hubs from local cache", e)
+                Loge("AnimeViewModel", "Error hydrating from local cache", e)
             }
         }
-
-        return homeJob
     }
-
-    private var networkConnectivityManager: ConnectivityManager? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private fun monitorNetworkStatus() {
         val connectivityManager = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        networkConnectivityManager = connectivityManager
 
         // Initial check
         val activeNetwork = connectivityManager.activeNetwork
@@ -2845,9 +3355,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     _isOffline.value = !hasInternet
                 }
             }
-            networkCallback?.let { prev ->
-                runCatching { connectivityManager.unregisterNetworkCallback(prev) }
-            }
+            networkConnectivityManager = connectivityManager
             networkCallback = callback
             connectivityManager.registerNetworkCallback(request, callback)
         } catch (e: Exception) {
@@ -2911,16 +3419,6 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val offlinePopularTitles: List<String> by lazy {
-        runCatching {
-            getApplication<Application>().assets.open("popular_titles.txt")
-                .bufferedReader()
-                .useLines { seq ->
-                    seq.map { it.trim() }.filter { it.isNotBlank() }.distinct().toList()
-                }
-        }.getOrDefault(emptyList())
-    }
-
     private fun buildLocalSearchSuggestions(query: String): List<String> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
@@ -2934,7 +3432,6 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         _allAnimationAnime.value.forEach { pool.add(it.displayTitle) }
         _homeCategories.value.values.forEach { list -> list.forEach { pool.add(it.displayTitle) } }
         _animeCategories.value.values.forEach { list -> list.forEach { pool.add(it.displayTitle) } }
-        pool.addAll(offlinePopularTitles)
 
         val startsWith = mutableListOf<String>()
         val contains = mutableListOf<String>()
@@ -3005,9 +3502,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         if (query.isBlank() && !effectiveGenre.isNullOrBlank()) {
             val activeGenre = effectiveGenre
             try {
+                val activeMode = com.example.data.castle.ContentSourceManager.mode.value
                 val cachedGenreItems = genreWebseriesCache[activeGenre]
-                if (!cachedGenreItems.isNullOrEmpty() &&
-                    cachedGenreItems.all { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) }
+                if (!cachedGenreItems.isNullOrEmpty() && (
+                        (activeMode == com.example.data.castle.ContentSourceMode.CASTLE &&
+                            cachedGenreItems.all { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) }) ||
+                        (activeMode != com.example.data.castle.ContentSourceMode.CASTLE &&
+                            cachedGenreItems.all { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) })
+                    )
                 ) {
                     _searchResults.value = cachedGenreItems
                     _isLoadingSearch.value = false
@@ -3020,6 +3522,37 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     _homeCategories.value.values.flatten().filter { item ->
                         item.genres?.any { it.contains(activeGenre, ignoreCase = true) } == true
                     }
+
+                if (activeMode == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleType = when {
+                        activeGenre.equals("Animation", ignoreCase = true) || activeGenre.equals("Anime", ignoreCase = true) -> 5
+                        subjectType == com.example.data.moviebox.MovieBoxSubjectType.MOVIE -> 2
+                        subjectType == com.example.data.moviebox.MovieBoxSubjectType.SERIES -> 1
+                        else -> null
+                    }
+                    val castleGenreId = com.example.data.castle.CastleClient.GENRE_IDS[activeGenre.lowercase()]
+                    val remoteCastle = com.example.data.castle.CastleClient.getByCondition(
+                        typeId = castleType,
+                        genreId = castleGenreId,
+                        page = 1,
+                        size = 30
+                    ).ifEmpty {
+                        com.example.data.castle.CastleClient.search(activeGenre).getOrDefault(emptyList())
+                    }
+                    val mappedCastle = with(com.example.data.castle.CastleCatalogBridge) {
+                        remoteCastle.map { it.toAnime() }.distinctBy { it.id }
+                    }
+                    val mergedCastle = (mappedCastle + localMatches).distinctBy { it.id }
+                    if (mergedCastle.isNotEmpty()) {
+                        genreWebseriesCache[activeGenre] = mergedCastle
+                        _searchResults.value = mergedCastle
+                        _searchError.value = null
+                    } else {
+                        _searchResults.value = emptyList()
+                        _searchError.value = "No Castle titles found for $activeGenre."
+                    }
+                    return
+                }
 
                 val channelId = when {
                     activeGenre.equals("Animation", ignoreCase = true) -> 1006
@@ -3080,38 +3613,94 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     preferredLanguage = explicitQueryLang
                 )
             } else {
+                val sourceMode = com.example.data.castle.ContentSourceManager.mode.value
+
+                suspend fun runCastleSearch(): List<Anime>? {
+                    val castleRes = com.example.data.castle.CastleClient.search(query)
+                    val raw = castleRes.getOrNull() ?: return null
+                    val filtered = raw.filter { sub ->
+                        when (subjectType) {
+                            com.example.data.moviebox.MovieBoxSubjectType.MOVIE -> !sub.isTvShow
+                            com.example.data.moviebox.MovieBoxSubjectType.SERIES -> sub.isTvShow
+                            else -> true
+                        }
+                    }
+                    return with(com.example.data.castle.CastleCatalogBridge) {
+                        filtered.map { it.toAnime() }.distinctBy { it.id }
+                    }
+                }
+
+                if (sourceMode == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleMapped = runCastleSearch()
+                    if (castleMapped == null) {
+                        _searchResults.value = emptyList()
+                        _searchError.value = "Castle search failed for '$query'. Check your connection."
+                    } else {
+                        _searchResults.value = castleMapped
+                        _searchError.value = null
+                        com.example.data.ops.AppOpsManager.logSearchEvent(
+                            query = query,
+                            resultCount = castleMapped.size,
+                            category = contentType
+                        )
+                    }
+                    return
+                }
+
                 val result = com.example.data.moviebox.MovieBoxClient.search(
                     keyword = query,
                     subjectType = subjectType,
                     page = 1
                 )
-                result.fold(
-                    onSuccess = { subjects ->
-                        val visible = subjects.filterNot { sub ->
-                            val typeKey = if (sub.isSeries) "tv" else "movie"
-                            com.example.data.ops.AppOpsManager.isContentHidden(sub.subjectId, typeKey)
-                        }
-                        val mapped = with(com.example.data.moviebox.MovieBoxCatalogBridge) {
-                            deduplicateSubjectsByBaseTitle(visible, preferredLanguage = explicitQueryLang)
-                                .map { it.toAnime(shelfHint = query) }
-                        }
-                        _searchResults.value = mapped
+                val mbMapped = result.getOrNull()?.let { subjects ->
+                    val visible = subjects.filterNot { sub ->
+                        val typeKey = if (sub.isSeries) "tv" else "movie"
+                        com.example.data.ops.AppOpsManager.isContentHidden(sub.subjectId, typeKey)
+                    }
+                    with(com.example.data.moviebox.MovieBoxCatalogBridge) {
+                        deduplicateSubjectsByBaseTitle(visible, preferredLanguage = explicitQueryLang)
+                            .map { it.toAnime(shelfHint = query) }
+                    }
+                }
+
+                if (!mbMapped.isNullOrEmpty()) {
+                    _searchResults.value = mbMapped
+                    _searchError.value = null
+                    com.example.data.ops.AppOpsManager.logSearchEvent(
+                        query = query,
+                        resultCount = mbMapped.size,
+                        category = contentType
+                    )
+                } else if (sourceMode == com.example.data.castle.ContentSourceMode.AUTO) {
+                    // Silent AnyFilm-style Castle backup when MovieBox fails or returns empty
+                    val castleBackup = runCastleSearch()
+                    if (!castleBackup.isNullOrEmpty()) {
+                        _searchResults.value = castleBackup
                         _searchError.value = null
                         com.example.data.ops.AppOpsManager.logSearchEvent(
                             query = query,
-                            resultCount = mapped.size,
+                            resultCount = castleBackup.size,
                             category = contentType
                         )
-                    },
-                    onFailure = { err ->
-                        Loge("AnimeViewModel", "Error searching MovieBox for '$query'", err)
+                    } else if (result.isFailure) {
+                        Loge("AnimeViewModel", "Error searching MovieBox (and Castle backup) for '$query'", result.exceptionOrNull() ?: Exception("Search failed"))
                         _searchResults.value = emptyList()
                         _searchError.value = "Failed to search for '$query'. Check your connection."
+                    } else {
+                        _searchResults.value = emptyList()
+                        _searchError.value = null
                     }
-                )
+                } else if (result.isFailure) {
+                    Loge("AnimeViewModel", "Error searching MovieBox for '$query'", result.exceptionOrNull() ?: Exception("Search failed"))
+                    _searchResults.value = emptyList()
+                    _searchError.value = "Failed to search for '$query'. Check your connection."
+                } else {
+                    _searchResults.value = emptyList()
+                    _searchError.value = null
+                }
             }
         } catch (e: Exception) {
-            Loge("AnimeViewModel", "Error searching MovieBox", e)
+            Loge("AnimeViewModel", "Error searching catalog", e)
             _searchError.value = "Failed to search for '$query'. Check your connection."
         } finally {
             _isLoadingSearch.value = false
@@ -3122,11 +3711,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             initialCacheHydrationJob?.join()
 
-            val hasValidMovieBoxHome = _trendingHome.value.any {
-                com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id)
+            val hasValidHome = _trendingHome.value.any {
+                com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) ||
+                    com.example.data.castle.CastleCatalogBridge.isCastleId(it.id)
             } && _homeCategories.value.isNotEmpty()
 
-            if (!hasValidMovieBoxHome) {
+            if (!hasValidHome) {
                 _isLoadingHome.value = true
             } else {
                 _isLoadingHome.value = false
@@ -3140,6 +3730,17 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 if (isOffline.value) {
                     _isLoadingHome.value = false
+                    return@launch
+                }
+
+                val sourceMode = com.example.data.castle.ContentSourceManager.mode.value
+                if (sourceMode == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleFeed = fetchCastleHomeFeed()
+                    if (castleFeed != null) {
+                        applyHomeFeedState(castleFeed, null)
+                    } else {
+                        _homeError.value = "Castle Home catalog unavailable. Check connection or switch source."
+                    }
                     return@launch
                 }
 
@@ -3261,7 +3862,16 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         },
                         onFailure = { err ->
                             Loge("AnimeViewModel", "Error fetching MovieBox home catalog", err)
-                            if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
+                            if (sourceMode == com.example.data.castle.ContentSourceMode.AUTO) {
+                                viewModelScope.launch {
+                                    val backupFeed = fetchCastleHomeFeed()
+                                    if (backupFeed != null) {
+                                        applyHomeFeedState(backupFeed, null)
+                                    } else if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
+                                        _homeError.value = err.message ?: "Unable to load catalog. Tap to retry."
+                                    }
+                                }
+                            } else if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
                                 _homeError.value = err.message ?: "Unable to load catalog. Tap to retry."
                             }
                         }
@@ -3278,10 +3888,42 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun fetchCastleHomeFeed(): com.example.data.moviebox.MovieBoxHomeFeedData? =
+        kotlinx.coroutines.coroutineScope {
+            try {
+                val sectionsDef = async { com.example.data.castle.CastleClient.getHomeSections(page = 1, size = 30) }
+                val moviesDef = async { com.example.data.castle.CastleClient.getCategoryList(typeId = 2, page = 1, size = 60) }
+                val seriesDef = async { com.example.data.castle.CastleClient.getCategoryList(typeId = 1, page = 1, size = 60) }
+                val animeDef = async { com.example.data.castle.CastleClient.getCategoryList(typeId = 5, page = 1, size = 80) }
+
+                val sections = sectionsDef.await()
+                val movies = moviesDef.await()
+                val series = seriesDef.await()
+                val anime = animeDef.await()
+
+                if (sections.isEmpty() && movies.isEmpty() && series.isEmpty() && anime.isEmpty()) {
+                    null
+                } else {
+                    com.example.data.castle.CastleCatalogBridge.buildHomeFeed(
+                        sections = sections,
+                        movies = movies,
+                        series = series,
+                        animeList = anime
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w("AnimeViewModel", "Castle home feed failed: ${e.message}")
+                null
+            }
+        }
+
     private suspend fun applyHomeFeedState(
         feed: com.example.data.moviebox.MovieBoxHomeFeedData,
         mobileHome: com.example.data.moviebox.MobileTabOperatingData?
     ) {
+        val isCastleFeed = feed.sections.any { it.id.startsWith("castle_") } ||
+            feed.trendingHome.any { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) }
+
         _heroItems.value = feed.heroItems
         _trendingHome.value = feed.trendingHome
         _popularMovies.value = feed.popularMovies
@@ -3289,7 +3931,25 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         _homeSections.value = feed.sections
         _homeCategories.value = feed.categories
         _homeError.value = null
-        seedHomeInteractiveShelves(feed)
+
+        if (isCastleFeed) {
+            // Clear MovieBox-only overlays & synthetic sub-tabs so Castle Home shows purely Castle endpoints & sections
+            _indianStars.value = emptyList()
+            _indiaRankingCharts.value = emptyList()
+            _homeCollectionShelves.value = emptyList()
+            _hollywoodHindiShelf.value = emptyList()
+            _freshDropsShelf.value = emptyList()
+            _globalDramaTabs.value = emptyMap()
+            _tabbedMovieShelves.value = emptyMap()
+            _tabbedSeriesShelves.value = emptyMap()
+            _mostTrendingGridItems.value = (feed.popularMovies + feed.popularTvShows + feed.trendingHome)
+                .distinctBy { it.id }
+                .take(60)
+            mostTrendingPage = 1
+            _hasMoreMostTrending.value = true
+        } else {
+            seedHomeInteractiveShelves(feed)
+        }
 
         // Overlay official MovieBox Android Mobile BFF multi-tab rankings & Indian Stars when on India IP!
         if (mobileHome != null && !mobileHome.isAfricaFallback) {
@@ -3377,6 +4037,16 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         _homeError.value = null
         viewModelScope.launch {
             try {
+                val sourceMode = com.example.data.castle.ContentSourceManager.mode.value
+                if (sourceMode == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleFeed = fetchCastleHomeFeed()
+                    if (castleFeed != null) {
+                        applyHomeFeedState(castleFeed, null)
+                    } else if (_homeCategories.value.isEmpty() && _trendingHome.value.isEmpty()) {
+                        _homeError.value = "Castle Home catalog unavailable. Check connection or switch source."
+                    }
+                    return@launch
+                }
                 android.util.Log.d("AnimeViewModel", "Manual pull-to-refresh triggered on HomeScreen: fetching fresh MovieBox catalog")
                 com.example.data.moviebox.MovieBoxClient.ensureGuestSession(forceRefresh = true)
                 val mobileHomeDef = async {
@@ -3495,7 +4165,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         },
                         onFailure = { err ->
                             Loge("AnimeViewModel", "Error during MovieBox home refresh", err)
-                            if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
+                            val backupFeed = if (sourceMode == com.example.data.castle.ContentSourceMode.AUTO) {
+                                fetchCastleHomeFeed()
+                            } else null
+                            if (backupFeed != null) {
+                                applyHomeFeedState(backupFeed, null)
+                            } else if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
                                 _homeError.value = err.message ?: "Failed to refresh catalog. Check your connection."
                             }
                         }
@@ -3613,6 +4288,30 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         if (current.size >= 8) return
         viewModelScope.launch {
             try {
+                if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val genreId = when (subTab) {
+                        "Thriller", "Horror" -> com.example.data.castle.CastleClient.GENRE_IDS["thriller"]
+                        "Comedy" -> com.example.data.castle.CastleClient.GENRE_IDS["comedy"]
+                        "Crime", "Mystery" -> com.example.data.castle.CastleClient.GENRE_IDS["thriller"]
+                        "Action" -> com.example.data.castle.CastleClient.GENRE_IDS["action"]
+                        else -> null
+                    }
+                    val fetched = com.example.data.castle.CastleClient.getByCondition(
+                        typeId = 2,
+                        genreId = genreId,
+                        page = 1,
+                        size = 20
+                    )
+                    if (fetched.isNotEmpty()) {
+                        val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                            fetched.map { it.toAnime() }.distinctBy { it.id }
+                        }
+                        val updated = _tabbedMovieShelves.value.toMutableMap()
+                        updated[subTab] = (current + mapped).distinctBy { it.id }
+                        _tabbedMovieShelves.value = updated
+                    }
+                    return@launch
+                }
                 val (country, classify, sort) = when (subTab) {
                     "Theatres", "Cinema" -> Triple("India", null, "Latest")
                     "Top Rated", "TOP Movies", "Top Movies" -> Triple(null, null, "Hottest")
@@ -3653,6 +4352,29 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         if (current.size >= 8) return
         viewModelScope.launch {
             try {
+                if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val typeId = if (subTab.equals("Anime", ignoreCase = true)) 5 else 1
+                    val genreId = when (subTab) {
+                        "Romance" -> com.example.data.castle.CastleClient.GENRE_IDS["drama"]
+                        "Fantasy" -> com.example.data.castle.CastleClient.GENRE_IDS["action"]
+                        else -> null
+                    }
+                    val fetched = com.example.data.castle.CastleClient.getByCondition(
+                        typeId = typeId,
+                        genreId = genreId,
+                        page = 1,
+                        size = 20
+                    )
+                    if (fetched.isNotEmpty()) {
+                        val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                            fetched.map { it.toAnime() }.distinctBy { it.id }
+                        }
+                        val updated = _tabbedSeriesShelves.value.toMutableMap()
+                        updated[subTab] = (current + mapped).distinctBy { it.id }
+                        _tabbedSeriesShelves.value = updated
+                    }
+                    return@launch
+                }
                 val (chId, country, sort) = when (subTab) {
                     "Top Shows", "Top Series" -> Triple(2, null, "Hottest")
                     "Indian", "Indian Drama" -> Triple(2, "India", "ForYou")
@@ -3696,6 +4418,26 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val nextPage = mostTrendingPage + 1
+                if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
+                    val castleMovies = async { com.example.data.castle.CastleClient.getCategoryList(typeId = 2, page = nextPage, size = 24) }
+                    val castleSeries = async { com.example.data.castle.CastleClient.getCategoryList(typeId = 1, page = nextPage, size = 18) }
+                    val combined = (castleMovies.await() + castleSeries.await())
+                    if (combined.isEmpty()) {
+                        _hasMoreMostTrending.value = false
+                    } else {
+                        val mapped = with(com.example.data.castle.CastleCatalogBridge) {
+                            combined.map { it.toAnime() }.distinctBy { it.id }
+                        }
+                        val merged = (_mostTrendingGridItems.value + mapped).distinctBy { it.id }
+                        if (merged.size == _mostTrendingGridItems.value.size) {
+                            _hasMoreMostTrending.value = false
+                        } else {
+                            _mostTrendingGridItems.value = merged
+                            mostTrendingPage = nextPage
+                        }
+                    }
+                    return@launch
+                }
                 val fetched = com.example.data.moviebox.MovieBoxClient.fetchTrending(
                     page = nextPage,
                     perPage = 24
@@ -3734,9 +4476,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             _isSearchSubmitted.value = false
             _searchError.value = null
             val cached = genreWebseriesCache[targetGenre]
-            if (!cached.isNullOrEmpty() &&
-                cached.all { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) }
-            ) {
+            val activeMode = com.example.data.castle.ContentSourceManager.mode.value
+            val cacheMatchesMode = !cached.isNullOrEmpty() && (
+                (activeMode == com.example.data.castle.ContentSourceMode.CASTLE &&
+                    cached.all { com.example.data.castle.CastleCatalogBridge.isCastleId(it.id) }) ||
+                (activeMode != com.example.data.castle.ContentSourceMode.CASTLE &&
+                    cached.all { com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(it.id) })
+            )
+            if (cacheMatchesMode && cached != null) {
                 _searchResults.value = cached
                 _isLoadingSearch.value = false
             } else {
@@ -3790,14 +4537,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         )
         val newLocalId = com.example.data.moviebox.MovieBoxCatalogBridge.register(switchedSubject)
         com.example.data.moviebox.MovieBoxCatalogBridge.persistSubject(newLocalId, switchedSubject)
+        if (!isWorkerScreen) {
+            loadAnimeDetails(newLocalId, source = "home")
+        }
         return newLocalId
     }
 
-    private var detailsLoadJob: kotlinx.coroutines.Job? = null
-
     fun loadAnimeDetails(id: Int, source: String = "auto") {
-        detailsLoadJob?.cancel()
-        detailsLoadJob = viewModelScope.launch {
+        viewModelScope.launch {
             _isLoadingDetails.value = true
             _selectedAnimeDetails.value = null
             _localWatchlistItem.value = null
@@ -3805,6 +4552,119 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             _detailsSimilarAnime.value = emptyList()
             _movieBoxDubs.value = emptyList()
             _detailsError.value = null
+
+            // 100% Castle Details Path inside MaQi's original AnimeDetailsScreen
+            if (com.example.data.castle.CastleCatalogBridge.isCastleId(id)) {
+                try {
+                    var subject = com.example.data.castle.CastleCatalogBridge.resolve(id)
+                    if (subject == null) {
+                        val wl = repository.getAnimeFromDatabase(id)
+                        val cw = repository.getContinueWatchingById(id)
+                        val fallbackTitle = wl?.title ?: cw?.title
+                        if (!fallbackTitle.isNullOrBlank()) {
+                            val found = com.example.data.castle.CastleClient.search(fallbackTitle)
+                                .getOrNull()?.firstOrNull()
+                            if (found != null) {
+                                subject = found
+                                com.example.data.castle.CastleCatalogBridge.persistSubject(id, found)
+                            }
+                        }
+                    }
+
+                    if (subject == null) {
+                        _detailsError.value = "Could not load title details. Please try again."
+                        return@launch
+                    }
+
+                    val cachedDetail = com.example.data.castle.CastleCatalogBridge.resolveDetail(id)
+                    if (cachedDetail != null) {
+                        var effectiveDetail = cachedDetail
+                        val firstSeason = effectiveDetail.seasons.minOfOrNull { it.seasonNumber } ?: 1
+                        if (!effectiveDetail.subject.isTvShow) {
+                            _seasonEpisodes.value = emptyList()
+                        } else {
+                            var epItems = com.example.data.castle.CastleCatalogBridge.buildSeasonEpisodes(effectiveDetail, firstSeason)
+                            if (epItems.isEmpty()) {
+                                val fetchedEps = com.example.data.castle.CastleClient.getEpisodes(effectiveDetail.subject.movieId, firstSeason)
+                                if (fetchedEps.isNotEmpty()) {
+                                    effectiveDetail = effectiveDetail.copy(
+                                        seasons = effectiveDetail.seasons.map { s ->
+                                            if (s.seasonNumber == firstSeason) s.copy(episodes = fetchedEps) else s
+                                        }
+                                    )
+                                    com.example.data.castle.CastleCatalogBridge.cacheDetail(id, effectiveDetail)
+                                    epItems = com.example.data.castle.CastleCatalogBridge.buildSeasonEpisodes(effectiveDetail, firstSeason, fetchedEps)
+                                }
+                            }
+                            _seasonEpisodes.value = epItems
+                        }
+                        val mappedCached = with(com.example.data.castle.CastleCatalogBridge) {
+                            effectiveDetail.toDetailedAnime(id)
+                        }
+                        _selectedAnimeDetails.value = mappedCached
+                        _movieBoxDubs.value = com.example.data.castle.CastleCatalogBridge.toDubVariants(effectiveDetail)
+                        val recs = com.example.data.castle.CastleClient.getRecommendations(effectiveDetail.subject.movieId)
+                        _detailsSimilarAnime.value = with(com.example.data.castle.CastleCatalogBridge) {
+                            recs.map { it.toAnime() }
+                        }.ifEmpty { _trendingHome.value.filter { it.id != id }.take(12) }
+                        checkLocalWatchlistStatus(id)
+                        return@launch
+                    }
+
+                    _selectedAnimeDetails.value = with(com.example.data.castle.CastleCatalogBridge) {
+                        subject.toAnime().copy(id = id)
+                    }
+                    checkLocalWatchlistStatus(id)
+                    _isLoadingSimilar.value = true
+
+                    com.example.data.castle.CastleClient.getDetail(subject.movieId).fold(
+                        onSuccess = { rawDetail ->
+                            var detail = rawDetail
+                            val firstSeason = detail.seasons.minOfOrNull { it.seasonNumber } ?: 1
+                            if (detail.subject.isTvShow) {
+                                var epItems = com.example.data.castle.CastleCatalogBridge.buildSeasonEpisodes(detail, firstSeason)
+                                if (epItems.isEmpty()) {
+                                    val fetchedEps = com.example.data.castle.CastleClient.getEpisodes(detail.subject.movieId, firstSeason)
+                                    if (fetchedEps.isNotEmpty()) {
+                                        detail = detail.copy(
+                                            seasons = detail.seasons.map { s ->
+                                                if (s.seasonNumber == firstSeason) s.copy(episodes = fetchedEps) else s
+                                            }
+                                        )
+                                        epItems = com.example.data.castle.CastleCatalogBridge.buildSeasonEpisodes(detail, firstSeason, fetchedEps)
+                                    }
+                                }
+                                _seasonEpisodes.value = epItems
+                            } else {
+                                _seasonEpisodes.value = emptyList()
+                            }
+                            com.example.data.castle.CastleCatalogBridge.cacheDetail(id, detail)
+                            val detailedAnime = with(com.example.data.castle.CastleCatalogBridge) {
+                                detail.toDetailedAnime(id)
+                            }
+                            _selectedAnimeDetails.value = detailedAnime
+                            _movieBoxDubs.value = com.example.data.castle.CastleCatalogBridge.toDubVariants(detail)
+                            val recs = com.example.data.castle.CastleClient.getRecommendations(detail.subject.movieId)
+                            _detailsSimilarAnime.value = with(com.example.data.castle.CastleCatalogBridge) {
+                                recs.map { it.toAnime() }
+                            }.ifEmpty { _trendingHome.value.filter { it.id != id }.take(12) }
+                        },
+                        onFailure = { err ->
+                            Loge("AnimeViewModel", "Error fetching Castle details: $id", err)
+                            _detailsSimilarAnime.value = _trendingHome.value.filter { it.id != id }.take(12)
+                        }
+                    )
+                } catch (e: Exception) {
+                    Loge("AnimeViewModel", "Error loading Castle details: $id", e)
+                    if (_selectedAnimeDetails.value == null) {
+                        _detailsError.value = "Failed to load title details. Check your internet connection."
+                    }
+                } finally {
+                    _isLoadingSimilar.value = false
+                    _isLoadingDetails.value = false
+                }
+                return@launch
+            }
 
             // 100% MovieBox Details Path inside MaQi's original AnimeDetailsScreen (Zero TMDB calls)
             if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id)) {
@@ -3849,6 +4709,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         if (!mappedCached.isMovie) {
                             val firstSeason = cachedDetail.seasons.minOfOrNull { it.seasonNumber } ?: 1
                             _seasonEpisodes.value = com.example.data.moviebox.MovieBoxCatalogBridge.buildSeasonEpisodes(cachedDetail, firstSeason)
+                            enrichMovieBoxSeasonEpisodes(id, cachedDetail, firstSeason)
                         }
                         val cleanedRecs = com.example.data.moviebox.MovieBoxCatalogBridge.filterDetailRecommendations(
                             currentSubject = cachedDetail.subject,
@@ -3897,6 +4758,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                             if (!detailedAnime.isMovie) {
                                 val firstSeason = detail.seasons.minOfOrNull { it.seasonNumber } ?: 1
                                 _seasonEpisodes.value = com.example.data.moviebox.MovieBoxCatalogBridge.buildSeasonEpisodes(detail, firstSeason)
+                                enrichMovieBoxSeasonEpisodes(id, detail, firstSeason)
                             }
 
                             val cleanedRecs = com.example.data.moviebox.MovieBoxCatalogBridge.filterDetailRecommendations(
@@ -3958,6 +4820,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                         if (!detailedAnime.isMovie) {
                             val firstSeason = detail.seasons.minOfOrNull { it.seasonNumber } ?: 1
                             _seasonEpisodes.value = com.example.data.moviebox.MovieBoxCatalogBridge.buildSeasonEpisodes(detail, firstSeason)
+                            enrichMovieBoxSeasonEpisodes(id, detail, firstSeason)
                         }
                         _detailsSimilarAnime.value = with(com.example.data.moviebox.MovieBoxCatalogBridge) {
                             detail.recommendations.map { it.toAnime() }
@@ -3990,6 +4853,41 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingEpisodes.value = true
             try {
+                if (com.example.data.castle.CastleCatalogBridge.isCastleId(tvId)) {
+                    var castleDetail = com.example.data.castle.CastleCatalogBridge.resolveDetail(tvId)
+                    val subject = com.example.data.castle.CastleCatalogBridge.resolve(tvId)
+                    if (castleDetail == null && subject != null) {
+                        castleDetail = com.example.data.castle.CastleClient.getDetail(subject.movieId).getOrNull()?.also {
+                            com.example.data.castle.CastleCatalogBridge.cacheDetail(tvId, it)
+                        }
+                    }
+                    if (castleDetail != null) {
+                        val eps = com.example.data.castle.CastleClient.getEpisodes(castleDetail.subject.movieId, seasonNumber)
+                        if (eps.isNotEmpty()) {
+                            castleDetail = castleDetail.copy(
+                                seasons = castleDetail.seasons.map { s ->
+                                    if (s.seasonNumber == seasonNumber) s.copy(episodes = eps) else s
+                                }
+                            )
+                            com.example.data.castle.CastleCatalogBridge.cacheDetail(tvId, castleDetail)
+                            _selectedAnimeDetails.value?.let { curr ->
+                                if (curr.id == tvId) {
+                                    val updatedSeasons = curr.seasons?.map { s ->
+                                        if (s.season_number == seasonNumber) s.copy(episode_count = eps.size) else s
+                                    }
+                                    _selectedAnimeDetails.value = curr.copy(seasons = updatedSeasons)
+                                }
+                            }
+                        }
+                        _seasonEpisodes.value = com.example.data.castle.CastleCatalogBridge.buildSeasonEpisodes(
+                            detail = castleDetail,
+                            seasonNumber = seasonNumber,
+                            episodesOverride = eps
+                        )
+                    }
+                    return@launch
+                }
+
                 var detail = com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(tvId)
                 if (detail == null) {
                     val subject = com.example.data.moviebox.MovieBoxCatalogBridge.resolve(tvId)
@@ -4001,6 +4899,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (detail != null) {
                     _seasonEpisodes.value = com.example.data.moviebox.MovieBoxCatalogBridge.buildSeasonEpisodes(detail, seasonNumber)
+                    enrichMovieBoxSeasonEpisodes(tvId, detail, seasonNumber)
                 } else {
                     _seasonEpisodes.value = animeCatalogRepository.getSeasonEpisodes(tvId, seasonNumber)
                 }
@@ -4008,6 +4907,33 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 Loge("AnimeViewModel", "Error fetching season episodes: Series $tvId Season $seasonNumber", e)
             } finally {
                 _isLoadingEpisodes.value = false
+            }
+        }
+    }
+
+    private fun enrichMovieBoxSeasonEpisodes(
+        tvId: Int,
+        detail: com.example.data.moviebox.MovieBoxDetail,
+        seasonNumber: Int
+    ) {
+        val sid = detail.subject.subjectId
+        if (sid.isBlank() || seasonNumber <= 0) return
+        viewModelScope.launch {
+            try {
+                val metaMap = com.example.data.moviebox.MovieBoxMobileBff.fetchEpisodeMetadata(sid, seasonNumber)
+                if (metaMap.isNotEmpty() && _selectedAnimeDetails.value?.id == tvId) {
+                    val enriched = com.example.data.moviebox.MovieBoxCatalogBridge.buildSeasonEpisodes(
+                        detail = detail,
+                        seasonNumber = seasonNumber,
+                        episodeMetaOverride = metaMap
+                    )
+                    val mergedMeta = detail.episodeMeta.toMutableMap()
+                    metaMap.forEach { (epNum, meta) -> mergedMeta["${seasonNumber}_$epNum"] = meta }
+                    com.example.data.moviebox.MovieBoxCatalogBridge.cacheDetail(tvId, detail.copy(episodeMeta = mergedMeta))
+                    _seasonEpisodes.value = enriched
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("AnimeViewModel", "Episode metadata enrichment skipped for $sid S$seasonNumber: ${e.message}")
             }
         }
     }
@@ -4022,6 +4948,12 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
     // Local Watchlist Actions
     fun adjustWatchlist(anime: Anime, status: String, forceType: String? = null) {
         viewModelScope.launch {
+            val isCastle = com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id)
+            if (isCastle) {
+                com.example.data.castle.CastleCatalogBridge.resolve(anime.id)?.let { subj ->
+                    com.example.data.castle.CastleCatalogBridge.persistSubject(anime.id, subj)
+                }
+            }
             val isMovieBox = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime.id)
             if (isMovieBox) {
                 com.example.data.moviebox.MovieBoxCatalogBridge.resolve(anime.id)?.let { subj ->
@@ -4031,7 +4963,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
             val resolvedType = when {
                 !forceType.isNullOrBlank() -> forceType
-                isMovieBox -> if (anime.isMovie) "movie" else "tv"
+                isCastle || isMovieBox -> if (anime.isMovie) "movie" else "tv"
                 animeCatalogRepository.isWorkerAnime(anime.id) ||
                 !anime.rawId.isNullOrBlank() ||
                 anime.seasonsData != null ||
@@ -4117,6 +5049,13 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         seasonNumber: Int = 1
     ) {
         viewModelScope.launch {
+            val isCastle = com.example.data.castle.CastleCatalogBridge.isCastleId(animeId)
+            val castleSubject = if (isCastle) {
+                com.example.data.castle.CastleCatalogBridge.resolve(animeId)?.also {
+                    com.example.data.castle.CastleCatalogBridge.persistSubject(animeId, it)
+                }
+            } else null
+
             val isMovieBox = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(animeId)
             val mbSubject = if (isMovieBox) {
                 com.example.data.moviebox.MovieBoxCatalogBridge.resolve(animeId)?.also {
@@ -4124,20 +5063,14 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else null
 
-            val detail = if (isMovieBox) {
+            val detail = if (isCastle || isMovieBox) {
                 null
             } else {
                 animeCatalogRepository.getAnimeDetails(animeId)
             }
 
-            val mbDetail = if (isMovieBox) com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(animeId) else null
-            val isAnim = if (isMovieBox) {
-                val g = mbDetail?.subject?.genres?.ifEmpty { mbSubject?.genres.orEmpty() }
-                    ?: mbSubject?.genres.orEmpty()
-                val sType = mbDetail?.subject?.subjectType ?: mbSubject?.subjectType ?: 0
-                sType == 1006 || g.any {
-                    it.contains("anim", ignoreCase = true) || it.equals("anime", ignoreCase = true)
-                }
+            val isAnim = if (isCastle || isMovieBox) {
+                false
             } else {
                 detail?.genres?.any { it.equals("Animation", ignoreCase = true) } == true
                     || detail?.isHindiDubbed == true
@@ -4153,6 +5086,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
 
             val prefs = getApplication<Application>().getSharedPreferences("aniflux_profile_prefs", android.content.Context.MODE_PRIVATE)
             val effectivePlayerType = when {
+                isCastle -> "CASTLE_DIRECT"
                 isMovieBox -> "MOVIEBOX_DIRECT"
                 !playerType.isNullOrBlank() -> playerType
                 !existing?.playerType.isNullOrBlank() -> existing!!.playerType
@@ -4161,7 +5095,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     ?: "MOVIEBOX_DIRECT"
             }
             try {
-                if (!isMovieBox) {
+                if (!isCastle && !isMovieBox) {
                     prefs.edit()
                         .putString("anime_provider_$animeId", effectivePlayerType)
                         .putString("preferred_player_type", effectivePlayerType)
@@ -4169,18 +5103,27 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (_: Exception) {}
 
-            val effectiveCover = if (coverImage.isNotBlank()) coverImage else (mbSubject?.posterUrl ?: detail?.coverImage?.displayImage ?: "")
-            val effectiveBanner = if (!bannerImage.isNullOrBlank()) bannerImage else (mbSubject?.backdropUrl?.ifBlank { null } ?: detail?.bannerImage)
-            val effectiveTitle = if (title.isNotBlank()) title else (mbSubject?.title ?: detail?.displayTitle ?: "Title #$animeId")
+            val effectiveCover = if (coverImage.isNotBlank()) coverImage else (castleSubject?.posterUrl ?: mbSubject?.posterUrl ?: detail?.coverImage?.displayImage ?: "")
+            val effectiveBanner = if (!bannerImage.isNullOrBlank()) bannerImage else (castleSubject?.backdropUrl?.ifBlank { null } ?: mbSubject?.backdropUrl?.ifBlank { null } ?: detail?.bannerImage)
+            val effectiveTitle = if (title.isNotBlank()) title else (castleSubject?.title ?: mbSubject?.title ?: detail?.displayTitle ?: "Title #$animeId")
             val effectiveTotal = if (totalSeconds > 0) totalSeconds else (existing?.totalSeconds ?: 1440)
 
+            val formattedEpisodeTitle = if (
+                seasonNumber > 1 &&
+                episodeTitle.isNotBlank() &&
+                !episodeTitle.startsWith("S$seasonNumber", ignoreCase = true)
+            ) {
+                "S$seasonNumber · $episodeTitle"
+            } else {
+                episodeTitle
+            }
             val entity = ContinueWatchingEntity(
                 animeId = animeId,
                 title = effectiveTitle,
                 coverImage = effectiveCover,
                 bannerImage = effectiveBanner,
                 episodeNumber = episodeNumber,
-                episodeTitle = episodeTitle,
+                episodeTitle = formattedEpisodeTitle,
                 progressSeconds = progressSeconds,
                 totalSeconds = effectiveTotal,
                 isAnime = isAnim,
@@ -4189,115 +5132,34 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             )
             repository.saveContinueWatching(entity)
 
-            // Auto-track watchlist when episode/movie finishes (>= 90% or within final 90s credits):
-            // Movies and the final episode of the final season automatically move to COMPLETED.
-            val finishedCurrentItem = effectiveTotal > 0 && (
-                progressSeconds >= effectiveTotal * 0.9 ||
-                    (effectiveTotal >= 300 && effectiveTotal - progressSeconds <= 90)
-                )
-            if (finishedCurrentItem) {
+            // Automatically transition to COMPLETED in local watchlist if watched >= 90%
+            if (effectiveTotal > 0 && progressSeconds >= effectiveTotal * 0.9) {
                 val existingAnime = repository.getAnimeFromDatabase(animeId)
-                val safeSeason = seasonNumber.coerceAtLeast(1)
-                val isSeriesItem = when {
-                    isMovieBox -> (mbDetail?.subject?.isSeries ?: mbSubject?.isSeries) == true
-                    existingAnime != null -> !existingAnime.type.equals("movie", ignoreCase = true)
-                    else -> effectiveTotal <= 5000
-                }
-
-                // Compute season-aware progress & final-episode status for multi-season series
-                val mbSeasons = mbDetail?.seasons
-                    ?.filter { it.seasonNumber > 0 }
-                    ?.sortedBy { it.seasonNumber }
-                    .orEmpty()
-                val detailSeasons = detail?.seasons
-                    ?.filter { it.season_number > 0 && it.episode_count > 0 }
-                    ?.sortedBy { it.season_number }
-                    .orEmpty()
-
-                val totalKnownEpisodes: Int
-                val absoluteEpisodeNumber: Int
-                val isFinalEpisode: Boolean
-
-                when {
-                    !isSeriesItem -> {
-                        totalKnownEpisodes = 1
-                        absoluteEpisodeNumber = 1
-                        isFinalEpisode = true
-                    }
-                    mbSeasons.isNotEmpty() -> {
-                        val seasonEpCount: (com.example.data.moviebox.MovieBoxSeason) -> Int = { se ->
-                            maxOf(se.maxEpisodes, se.availableEpisodes.maxOrNull() ?: 0)
-                        }
-                        val sumAll = mbSeasons.sumOf(seasonEpCount)
-                        val beforeCurrent = mbSeasons.filter { it.seasonNumber < safeSeason }.sumOf(seasonEpCount)
-                        val lastSeason = mbSeasons.last()
-                        val lastSeasonMax = seasonEpCount(lastSeason)
-                        totalKnownEpisodes = sumAll
-                        absoluteEpisodeNumber = (beforeCurrent + episodeNumber).coerceAtLeast(episodeNumber)
-                        isFinalEpisode = lastSeasonMax > 0 &&
-                            safeSeason >= lastSeason.seasonNumber &&
-                            episodeNumber >= lastSeasonMax
-                    }
-                    detailSeasons.size > 1 -> {
-                        val sumAll = detailSeasons.sumOf { it.episode_count }
-                        val beforeCurrent = detailSeasons.filter { it.season_number < safeSeason }.sumOf { it.episode_count }
-                        val lastSeason = detailSeasons.last()
-                        totalKnownEpisodes = sumAll
-                        absoluteEpisodeNumber = (beforeCurrent + episodeNumber).coerceAtLeast(episodeNumber)
-                        isFinalEpisode = safeSeason >= lastSeason.season_number &&
-                            episodeNumber >= lastSeason.episode_count
-                    }
-                    else -> {
-                        val knownSingle = existingAnime?.totalEpisodes?.takeIf { it > 0 }
-                            ?: detail?.episodes?.takeIf { it > 0 }
-                            ?: detailSeasons.firstOrNull()?.episode_count?.takeIf { it > 0 }
-                            ?: 0
-                        totalKnownEpisodes = knownSingle
-                        absoluteEpisodeNumber = episodeNumber
-                        isFinalEpisode = knownSingle > 0 && episodeNumber >= knownSingle
-                    }
-                }
-
-                val targetStatus = if (isFinalEpisode) "COMPLETED" else "WATCHING"
-                val finalProgress = if (isFinalEpisode && totalKnownEpisodes > 0) {
-                    maxOf(absoluteEpisodeNumber, totalKnownEpisodes)
-                } else {
-                    absoluteEpisodeNumber
-                }
-
                 if (existingAnime != null) {
-                    val wasAlreadyCompleted = existingAnime.status == "COMPLETED"
-                    if (isFinalEpisode && !wasAlreadyCompleted) {
-                        repository.updateWatchlistStatus(animeId, "COMPLETED")
-                        com.example.ui.components.MaQiToaster.success("Completed '$effectiveTitle'")
-                    } else if (!isFinalEpisode && (existingAnime.status == "PLAN_TO_WATCH" || existingAnime.status == "PLANNING")) {
-                        repository.updateWatchlistStatus(animeId, "WATCHING")
-                    }
-                    if (existingAnime.episodeProgress < finalProgress) {
-                        repository.updateWatchlistProgress(animeId, finalProgress)
+                    repository.updateWatchlistStatus(animeId, "COMPLETED")
+                    if (existingAnime.episodeProgress < episodeNumber) {
+                        repository.updateWatchlistProgress(animeId, episodeNumber)
                     }
                 } else {
                     val completedType = when {
-                        isMovieBox -> if (isSeriesItem) "tv" else "movie"
+                        isCastle -> if (castleSubject?.isTvShow == true) "tv" else "movie"
+                        isMovieBox -> if (mbSubject?.isSeries == true) "tv" else "movie"
                         animeCatalogRepository.isWorkerAnime(animeId) || animeId < 10_000_000 -> "anime"
-                        isSeriesItem -> "tv"
-                        else -> "movie"
+                        effectiveTotal > 5000 -> "movie"
+                        else -> "tv"
                     }
-                    val watchlistEntity = com.example.data.local.AnimeEntity(
+                    val completedWatchlistEntity = com.example.data.local.AnimeEntity(
                         id = animeId,
                         title = effectiveTitle,
                         coverImage = effectiveCover,
                         bannerImage = effectiveBanner,
                         type = completedType,
-                        status = targetStatus,
-                        episodeProgress = finalProgress,
-                        totalEpisodes = if (totalKnownEpisodes > 0) totalKnownEpisodes else if (!isSeriesItem) 1 else 0,
+                        status = "COMPLETED",
+                        episodeProgress = episodeNumber,
+                        totalEpisodes = episodeNumber,
                         score = 7.5
                     )
-                    repository.saveToWatchlist(watchlistEntity)
-                    if (isFinalEpisode) {
-                        com.example.ui.components.MaQiToaster.success("Completed '$effectiveTitle'")
-                    }
+                    repository.saveToWatchlist(completedWatchlistEntity)
                 }
                 checkLocalWatchlistStatus(animeId)
             }
@@ -4454,6 +5316,10 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun Loge(tag: String, message: String, throwable: Throwable) {
+        android.util.Log.e(tag, message, throwable)
+    }
+
     override fun onCleared() {
         super.onCleared()
         val cb = networkCallback
@@ -4463,9 +5329,5 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
         }
         networkCallback = null
         networkConnectivityManager = null
-    }
-
-    private fun Loge(tag: String, message: String, throwable: Throwable) {
-        android.util.Log.e(tag, message, throwable)
     }
 }

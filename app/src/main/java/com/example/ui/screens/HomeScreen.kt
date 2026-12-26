@@ -100,6 +100,8 @@ fun HomeScreen(
     homeCollectionShelves: List<com.example.data.moviebox.MobileFranchiseShelf> = emptyList(),
     onCollectionClick: (String, String) -> Unit = { _, _ -> },
     onStarClick: (com.example.data.moviebox.MovieBoxCastMember) -> Unit = { star -> onSearchShortcutWithQuery(star.name) },
+    contentSourceMode: com.example.data.castle.ContentSourceMode = com.example.data.castle.ContentSourceMode.AUTO,
+    onContentSourceModeSelect: (com.example.data.castle.ContentSourceMode) -> Unit = {},
     onScrollChanged: (Int) -> Unit = {},
     scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
@@ -121,16 +123,54 @@ fun HomeScreen(
         LocalPosterPeekCallback provides { media -> peekedMedia = media }
     ) {
         if (selectedCategory == HomeCategoryTab.ALL && isLoading && trendingList.isEmpty() && homeCategories.isEmpty()) {
-            HomeScreenSkeleton(modifier = modifier)
+            Column(modifier = modifier.fillMaxSize().background(PureBlack)) {
+                PersistentSearchBar(
+                    query = "",
+                    onQueryChange = { q -> onSearchShortcutWithQuery(q) },
+                    isLoading = false,
+                    onClearQuery = {},
+                    showLogo = true,
+                    currentRoute = "home",
+                    onSearch = onSearchShortcut,
+                    onSearchBarClick = onSearchShortcut
+                )
+                com.example.ui.components.ContentSourceQuickBar(
+                    currentMode = contentSourceMode,
+                    onSelectMode = onContentSourceModeSelect
+                )
+                HomeScreenSkeleton(modifier = Modifier.weight(1f))
+            }
         } else if (selectedCategory == HomeCategoryTab.ALL && errorMessage != null && trendingList.isEmpty() && homeCategories.values.all { it.isEmpty() }) {
-            GlobalErrorView(
-                title = "Couldn't Load Movies & Series",
-                message = errorMessage ?: "Unable to fetch content. Please check your network and try again.",
-                onRetry = onRetry,
-                secondaryActionLabel = "Search Titles",
-                onSecondaryAction = onSearchShortcut,
-                modifier = modifier
-            )
+            Column(modifier = modifier.fillMaxSize().background(PureBlack)) {
+                PersistentSearchBar(
+                    query = "",
+                    onQueryChange = { q -> onSearchShortcutWithQuery(q) },
+                    isLoading = false,
+                    onClearQuery = {},
+                    showLogo = true,
+                    currentRoute = "home",
+                    onSearch = onSearchShortcut,
+                    onSearchBarClick = onSearchShortcut
+                )
+                com.example.ui.components.ContentSourceQuickBar(
+                    currentMode = contentSourceMode,
+                    onSelectMode = onContentSourceModeSelect
+                )
+                GlobalErrorView(
+                    title = "Couldn't Load Movies & Series",
+                    message = errorMessage ?: "Unable to fetch content. Please check your network and try again.",
+                    onRetry = onRetry,
+                    secondaryActionLabel = "Switch Source",
+                    onSecondaryAction = {
+                        val next = when (contentSourceMode) {
+                            com.example.data.castle.ContentSourceMode.CASTLE -> com.example.data.castle.ContentSourceMode.AUTO
+                            else -> com.example.data.castle.ContentSourceMode.CASTLE
+                        }
+                        onContentSourceModeSelect(next)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         } else {
             val lazyListState = rememberLazyListState(
                 initialFirstVisibleItemIndex = if (MaQiHomeScrollState.lastCategory == selectedCategory.name) MaQiHomeScrollState.firstVisibleIndex else 0,
@@ -208,9 +248,17 @@ fun HomeScreen(
                     previousIndex = currIndex
                     previousOffset = currOffset
 
-                    if (total > 0 && lastVisible >= total - 5 && selectedCategory == HomeCategoryTab.ALL) {
-                        if (hasMoreMostTrending && !isLoadingMoreMostTrending) {
-                            onLoadMoreMostTrending()
+                    if (total > 0 && lastVisible >= total - 5) {
+                        if (selectedCategory == HomeCategoryTab.ALL) {
+                            if (hasMoreMostTrending && !isLoadingMoreMostTrending) {
+                                onLoadMoreMostTrending()
+                            }
+                        } else if (
+                            categoryFeed.hasMore &&
+                            !categoryFeed.isLoading &&
+                            !categoryFeed.isLoadingMore
+                        ) {
+                            onLoadMoreCategory()
                         }
                     }
                 }
@@ -231,6 +279,10 @@ fun HomeScreen(
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut
                 )
+                com.example.ui.components.ContentSourceQuickBar(
+                    currentMode = contentSourceMode,
+                    onSelectMode = onContentSourceModeSelect
+                )
 
                 val pullRefreshState = rememberPullToRefreshState()
 
@@ -249,9 +301,7 @@ fun HomeScreen(
                         PullToRefreshDefaults.Indicator(
                             state = pullRefreshState,
                             isRefreshing = isRefreshing,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 48.dp),
+                            modifier = Modifier.align(Alignment.TopCenter),
                             containerColor = Color(0xFF1E1E24),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -323,89 +373,101 @@ fun HomeScreen(
                 val hotShortTvShelf = remember(homeCategories) { shelfByKey("Trending Reels", "Hot Short TV", "Short") }
                 val trendingNowShelf = remember(homeCategories) { shelfByKey("Most Watched", "Trending Now") }
                 val freeNowShelf = remember(homeCategories) { shelfByKey("Free in Hindi", "Free Now", "Free Hindi") }
-                val lowerOrderedShelves = remember(homeCategories) {
-                    val orderedKeys = listOf(
-                        "In Theatres",
-                        "Hindi Movies",
-                        "South Hits",
-                        "Indian Series",
-                        "Pakistani Shows",
-                        "Pakistani Dramas",
-                        "Western Series",
-                        "Hollywood Hits",
-                        "Top Rated Anime",
-                        "Cinema",
-                        "Bollywood",
-                        "South Indian",
-                        "Original Western TV",
-                        "Hollywood",
-                        "Indian Drama",
-                        "Top Anime"
-                    )
-                    val picked = mutableListOf<Pair<String, List<Anime>>>()
-                    val used = mutableSetOf<String>()
-                    listOfNotNull(
-                        kDramaShelf?.first,
-                        turkishDramaShelf?.first,
-                        cDramaShelf?.first,
-                        hotShortTvShelf?.first,
-                        trendingNowShelf?.first,
-                        freeNowShelf?.first
-                    ).forEach { used.add(it.lowercase()) }
-                    used.add("coming soon")
-                    used.add("top 10 trending in india")
-                    used.add("hollywood (hindi)")
-                    used.add("hollywood in hindi")
-                    used.add("new arrivals")
-                    used.add("fresh drops")
-                    used.add("top picks")
-                    used.add("popular movie and tv series")
-                    used.add("popular movie & tv series")
+                val isCastleMode = contentSourceMode == com.example.data.castle.ContentSourceMode.CASTLE
+                val lowerOrderedShelves = remember(homeCategories, isCastleMode) {
+                    if (isCastleMode) {
+                        // In Castle mode, display every real Castle Home endpoint shelf in its native order
+                        homeCategories.entries
+                            .filter { (_, v) -> v.isNotEmpty() }
+                            .map { it.key to it.value }
+                    } else {
+                        val orderedKeys = listOf(
+                            "In Theatres",
+                            "Hindi Movies",
+                            "South Hits",
+                            "Indian Series",
+                            "Pakistani Shows",
+                            "Pakistani Dramas",
+                            "Western Series",
+                            "Hollywood Hits",
+                            "Top Rated Anime",
+                            "Cinema",
+                            "Bollywood",
+                            "South Indian",
+                            "Original Western TV",
+                            "Hollywood",
+                            "Indian Drama",
+                            "Top Anime"
+                        )
+                        val picked = mutableListOf<Pair<String, List<Anime>>>()
+                        val used = mutableSetOf<String>()
+                        listOfNotNull(
+                            kDramaShelf?.first,
+                            turkishDramaShelf?.first,
+                            cDramaShelf?.first,
+                            hotShortTvShelf?.first,
+                            trendingNowShelf?.first,
+                            freeNowShelf?.first
+                        ).forEach { used.add(it.lowercase()) }
+                        used.add("coming soon")
+                        used.add("top 10 trending in india")
+                        used.add("hollywood (hindi)")
+                        used.add("hollywood in hindi")
+                        used.add("new arrivals")
+                        used.add("fresh drops")
+                        used.add("top picks")
+                        used.add("popular movie and tv series")
+                        used.add("popular movie & tv series")
 
-                    fun isExcludedWorldDrama(title: String): Boolean {
-                        val l = title.lowercase()
-                        return l.contains("turkish") ||
-                            l.contains("k-drama") ||
-                            l.contains("korean drama") ||
-                            l.contains("c-drama") ||
-                            l.contains("chinese drama") ||
-                            l.contains("thai-drama") ||
-                            l.contains("thai drama")
-                    }
+                        fun isExcludedWorldDrama(title: String): Boolean {
+                            val l = title.lowercase()
+                            return l.contains("turkish") ||
+                                l.contains("k-drama") ||
+                                l.contains("korean drama") ||
+                                l.contains("c-drama") ||
+                                l.contains("chinese drama") ||
+                                l.contains("thai-drama") ||
+                                l.contains("thai drama")
+                        }
 
-                    orderedKeys.forEach { target ->
-                        val found = homeCategories.entries.firstOrNull { (k, v) ->
-                            v.isNotEmpty() && k.lowercase() !in used && !isExcludedWorldDrama(k) &&
-                                (k.equals(target, ignoreCase = true) || k.contains(target, ignoreCase = true))
+                        orderedKeys.forEach { target ->
+                            val found = homeCategories.entries.firstOrNull { (k, v) ->
+                                v.isNotEmpty() && k.lowercase() !in used && !isExcludedWorldDrama(k) &&
+                                    (k.equals(target, ignoreCase = true) || k.contains(target, ignoreCase = true))
+                            }
+                            if (found != null) {
+                                picked.add(found.key to found.value)
+                                used.add(found.key.lowercase())
+                            }
                         }
-                        if (found != null) {
-                            picked.add(found.key to found.value)
-                            used.add(found.key.lowercase())
+                        // Append any remaining curated shelves (skipping Coming Soon, Top 10 & Turkish/K-Drama/C-Drama)
+                        homeCategories.entries.forEach { (k, v) ->
+                            if (v.isNotEmpty() &&
+                                k.lowercase() !in used &&
+                                !isExcludedWorldDrama(k) &&
+                                !k.contains("Top 10", ignoreCase = true) &&
+                                !k.contains("Coming Soon", ignoreCase = true)
+                            ) {
+                                picked.add(k to v)
+                                used.add(k.lowercase())
+                            }
                         }
+                        picked
                     }
-                    // Append any remaining curated shelves (skipping Coming Soon, Top 10 & Turkish/K-Drama/C-Drama)
-                    homeCategories.entries.forEach { (k, v) ->
-                        if (v.isNotEmpty() &&
-                            k.lowercase() !in used &&
-                            !isExcludedWorldDrama(k) &&
-                            !k.contains("Top 10", ignoreCase = true) &&
-                            !k.contains("Coming Soon", ignoreCase = true)
-                        ) {
-                            picked.add(k to v)
-                            used.add(k.lowercase())
-                        }
-                    }
-                    picked
                 }
 
                 val popularMixShelf = remember(homeCategories) {
                     shelfByKey("Top Picks", "Popular Movie and TV Series", "Popular Movie & TV Series")
                 }
-                val popularMixItems = remember(popularMixShelf, trendingList, mostTrendingGridItems) {
-                    popularMixShelf?.second?.takeIf { it.isNotEmpty() }
-                        ?: com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
-                            trendingList.take(12).ifEmpty { mostTrendingGridItems.take(12) }
-                        )
+                val popularMixItems = remember(popularMixShelf, trendingList, mostTrendingGridItems, isCastleMode) {
+                    if (isCastleMode) {
+                        emptyList()
+                    } else {
+                        popularMixShelf?.second?.takeIf { it.isNotEmpty() }
+                            ?: com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
+                                trendingList.take(12).ifEmpty { mostTrendingGridItems.take(12) }
+                            )
+                    }
                 }
 
                 val movieSubTabOrder = remember(tabbedMovieShelves) {
@@ -515,7 +577,7 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 2. OTT PLATFORMS SECTION
+                        // 2. OTT PLATFORMS SECTION (6 real platforms in Castle mode, 7 in MovieBox mode)
                         // ==========================================
                         item(key = "ott_platforms", contentType = "ott_platforms") {
                             OttPlatformsSection(
@@ -525,15 +587,16 @@ fun HomeScreen(
                                     } else {
                                         onSeeAllClickLocal(platformName, emptyList())
                                     }
-                                }
+                                },
+                                isCastleMode = isCastleMode
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                         }
 
                         // ==========================================
-                        // 3. TOP PICKS (Compact Pop-Out Cutout Strip)
+                        // 3. TOP PICKS (MovieBox only)
                         // ==========================================
-                        if (popularMixItems.isNotEmpty()) {
+                        if (!isCastleMode && popularMixItems.isNotEmpty()) {
                             item(key = "mb_popular_mix", contentType = "popular_mix") {
                                 PopularMixSquareRow(
                                     items = popularMixItems,
@@ -544,9 +607,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 4. TABBED RANKED SHELF: TOP MOVIES
+                        // 4. TABBED RANKED SHELF: TOP MOVIES (MovieBox only)
                         // ==========================================
-                        if (tabbedMovieShelves.values.any { it.isNotEmpty() }) {
+                        if (!isCastleMode && tabbedMovieShelves.values.any { it.isNotEmpty() }) {
                             item(key = "tabbed_trending_movies", contentType = "tabbed_ranked_shelf") {
                                 TabbedRankedShelfSection(
                                     sectionTitle = "Top Movies",
@@ -560,9 +623,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 5. MOST WATCHED
+                        // 5. MOST WATCHED (MovieBox only; Castle renders all native rows below)
                         // ==========================================
-                        if (trendingNowShelf != null) {
+                        if (!isCastleMode && trendingNowShelf != null) {
                             item(key = "mb_trending_now", contentType = "clean_shelf") {
                                 MovieBoxCleanShelfRow(
                                     title = trendingNowShelf.first,
@@ -574,9 +637,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 6. TOP CHARTS (Compact Chart Chips)
+                        // 6. TOP CHARTS (MovieBox only)
                         // ==========================================
-                        if (indiaCharts.isNotEmpty()) {
+                        if (!isCastleMode && indiaCharts.isNotEmpty()) {
                             item(key = "section_india_charts", contentType = "india_charts") {
                                 IndiaRankingChartsStrip(
                                     charts = indiaCharts,
@@ -588,9 +651,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 7. TABBED RANKED SHELF: TOP SERIES
+                        // 7. TABBED RANKED SHELF: TOP SERIES (MovieBox only)
                         // ==========================================
-                        if (tabbedSeriesShelves.values.any { it.isNotEmpty() }) {
+                        if (!isCastleMode && tabbedSeriesShelves.values.any { it.isNotEmpty() }) {
                             item(key = "tabbed_trending_series", contentType = "tabbed_ranked_shelf") {
                                 TabbedRankedShelfSection(
                                     sectionTitle = "Top Series",
@@ -604,11 +667,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 8. TRENDING REELS (ShortTV Reels Player)
-                        // (Popular Stars & Turkish/Multi-Drama tabbed section removed per layout preference;
-                        //  Pakistani Shows renders cleanly as normal poster cards below)
+                        // 8. TRENDING REELS (MovieBox ShortTV Reels Player only)
                         // ==========================================
-                        if (hotShortTvShelf != null) {
+                        if (!isCastleMode && hotShortTvShelf != null) {
                             item(key = "mb_hot_short_tv", contentType = "clean_shelf") {
                                 MovieBoxCleanShelfRow(
                                     title = hotShortTvShelf.first,
@@ -627,9 +688,13 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 11. MOVIE & SERIES COLLECTIONS #1 (Between Normal Shelves)
+                        // 11. MOVIE & SERIES COLLECTIONS #1 (MovieBox only)
                         // ==========================================
-                        val activeHomeCollections = homeCollectionShelves.filter { it.items.isNotEmpty() }
+                        val activeHomeCollections = if (isCastleMode) {
+                            emptyList()
+                        } else {
+                            homeCollectionShelves.filter { it.items.isNotEmpty() }
+                        }
                         activeHomeCollections.getOrNull(0)?.let { firstCol ->
                             item(key = "home_col_shelf_0_${firstCol.title}", contentType = "collection_shelf") {
                                 MovieBoxFranchiseShelfRow(
@@ -644,9 +709,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 12. FREE IN HINDI
+                        // 12. FREE IN HINDI (MovieBox only)
                         // ==========================================
-                        if (freeNowShelf != null) {
+                        if (!isCastleMode && freeNowShelf != null) {
                             item(key = "mb_free_now", contentType = "clean_shelf") {
                                 MovieBoxCleanShelfRow(
                                     title = freeNowShelf.first,
@@ -658,8 +723,7 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 13. REGIONAL, THEATER & INTERNATIONAL SHELVES
-                        //     Interleaved with remaining Collections for visual variety
+                        // 13. REGIONAL, THEATER & INTERNATIONAL SHELVES (or all native Castle rows)
                         // ==========================================
                         val remainingHomeCols = activeHomeCollections.drop(1)
                         var nextHomeColIdx = 0
@@ -724,9 +788,9 @@ fun HomeScreen(
                         }
 
                         // ==========================================
-                        // 14. NEW ARRIVALS (Stacked Compact List)
+                        // 14. NEW ARRIVALS (Stacked Compact List — MovieBox only)
                         // ==========================================
-                        if (resolvedFreshDrops.isNotEmpty()) {
+                        if (!isCastleMode && resolvedFreshDrops.isNotEmpty()) {
                             item(key = "mb_fresh_drops_stack", contentType = "stacked_compact_shelf") {
                                 StackedCompactShelfRow(
                                     title = "New Arrivals",
@@ -768,7 +832,7 @@ fun HomeScreen(
                                 ) {
                                     rowItems.forEach { media ->
                                         Box(modifier = Modifier.weight(1f)) {
-                                            MaQiEndlessGridCard(
+                                            HomeCategoryGridCard(
                                                 anime = media,
                                                 onClick = { onAnimeClick(media.id) }
                                             )
@@ -800,7 +864,7 @@ fun HomeScreen(
                     } else if (selectedCategory.isLanguageCatalogTab) {
                         // ==========================================
                         // LANGUAGE FILTER CATALOG TABS (Hindi / Tamil / Telugu)
-                        // Single-page filtered catalog (endless scroll restricted to Trending tab)
+                        // Exact MovieBox 1:1: No Hero -> Sub-type tabs -> Genre/Country/Year filters -> 3-col Grid
                         // ==========================================
                         item(key = "lang_filter_header_${selectedCategory.name}", contentType = "lang_filter") {
                             LanguageCatalogFilterHeader(
@@ -814,7 +878,18 @@ fun HomeScreen(
 
                         if (categoryFeed.isLoading && categoryFeed.items.isEmpty()) {
                             item(key = "lang_loading_${selectedCategory.name}", contentType = "loading") {
-                                HomeShelfShimmerBlock()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(300.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color(0xFF00C853),
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
                             }
                         } else if (categoryFeed.items.isEmpty()) {
                             item(key = "lang_empty_${selectedCategory.name}", contentType = "error") {
@@ -860,16 +935,29 @@ fun HomeScreen(
                                     }
                                 }
                             }
+
+                            if (categoryFeed.isLoadingMore) {
+                                item(key = "lang_loading_more_${selectedCategory.name}", contentType = "loading_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 18.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFF00C853),
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else if (selectedCategory == HomeCategoryTab.SHORT_TV) {
                         // ==========================================
                         // SHORT TV TAB (Exact MovieBox 1:1)
-                        // Centered vertical portrait carousel + Latest/Hottest/All chips + Clean shelves
+                        // Centered vertical portrait carousel + Latest/Hottest/All chips + Clean shelves + Grid
                         // ==========================================
-                        item(key = "short_tv_top_spacer", contentType = "spacer") {
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-
                         val shortHeroList = categoryFeed.heroItems.ifEmpty { categoryFeed.items.take(8) }
                         val combinedShortReelsPool = com.example.data.moviebox.MovieBoxCatalogBridge.deduplicateAnimeByBaseTitle(
                             shortHeroList + categoryFeed.shelves.values.flatten() + categoryFeed.items
@@ -903,7 +991,18 @@ fun HomeScreen(
 
                         if (categoryFeed.isLoading && categoryFeed.shelves.isEmpty() && categoryFeed.items.isEmpty()) {
                             item(key = "short_tv_loading", contentType = "loading") {
-                                HomeShelfShimmerBlock()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(260.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = themeColor,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
                             }
                         } else {
                             categoryFeed.shelves.entries.forEach { (shelfTitle, shelfItems) ->
@@ -925,6 +1024,68 @@ fun HomeScreen(
                                             },
                                             onSeeAllClick = onSeeAllClickLocal
                                         )
+                                    }
+                                }
+                            }
+
+                            if (categoryFeed.items.isNotEmpty()) {
+                                item(key = "short_grid_header", contentType = "header") {
+                                    Text(
+                                        text = when (categoryFeed.shortTvSort) {
+                                            "Latest" -> "Latest Reels"
+                                            "Hottest" -> "Popular Reels"
+                                            else -> "All Shorts"
+                                        },
+                                        color = PureWhite,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = PlusJakartaSansFontFamily,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    )
+                                }
+
+                                val gridRows = categoryFeed.items.chunked(3)
+                                itemsIndexed(
+                                    items = gridRows,
+                                    key = { rowIdx, row -> "short_row_${rowIdx}_${row.firstOrNull()?.id ?: 0}" },
+                                    contentType = { _, _ -> "category_3col_row" }
+                                ) { _, rowItems ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rowItems.forEach { media ->
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                HomeCategoryGridCard(
+                                                    anime = media,
+                                                    onClick = { onShortTvClick(media, combinedShortReelsPool) }
+                                                )
+                                            }
+                                        }
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+
+                                if (categoryFeed.isLoadingMore) {
+                                    item(key = "short_loading_more", contentType = "loading_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = themeColor,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -966,14 +1127,10 @@ fun HomeScreen(
                                 }
                                 Spacer(modifier = Modifier.height(14.dp))
                             }
-                        } else {
-                            item(key = "cat_fallback_spacer_${selectedCategory.name}", contentType = "spacer") {
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
                         }
 
-                        // Per-tab Categories Strip (Movie, TV, Indian — uses live official MovieBox artwork chips when available)
-                        if (selectedCategory.categoryQuickChips.isNotEmpty() || categoryFeed.officialFilterChips.isNotEmpty()) {
+                        // Per-tab Categories Strip (MovieBox only — Castle has no artwork genre chips endpoint)
+                        if (!isCastleMode && (selectedCategory.categoryQuickChips.isNotEmpty() || categoryFeed.officialFilterChips.isNotEmpty())) {
                             item(key = "cat_quick_strip_${selectedCategory.name}", contentType = "tab_categories") {
                                 TabCategoriesStrip(
                                     tabLabel = selectedCategory.label,
@@ -1002,18 +1159,24 @@ fun HomeScreen(
                             shelfItems.isNotEmpty() && !isHiddenIndianPlatformSection(shelfTitle)
                         }
 
-                        val topPopOutShelves = filteredHubShelves.filter { (shelfTitle, shelfItems) ->
-                            shelfItems.any { !it.customCardImage.isNullOrBlank() } ||
-                                shelfTitle.contains("Classic Shows", ignoreCase = true) ||
-                                shelfTitle.contains("Classic Series", ignoreCase = true) ||
-                                shelfTitle.contains("Classic Toons", ignoreCase = true) ||
-                                shelfTitle.contains("Classic Cartoons", ignoreCase = true) ||
-                                shelfTitle.contains("Top Picks", ignoreCase = true)
+                        val topPopOutShelves = if (isCastleMode) {
+                            emptyList()
+                        } else {
+                            filteredHubShelves.filter { (shelfTitle, shelfItems) ->
+                                shelfItems.any { !it.customCardImage.isNullOrBlank() } ||
+                                    shelfTitle.contains("Classic Shows", ignoreCase = true) ||
+                                    shelfTitle.contains("Classic Series", ignoreCase = true) ||
+                                    shelfTitle.contains("Classic Toons", ignoreCase = true) ||
+                                    shelfTitle.contains("Classic Cartoons", ignoreCase = true) ||
+                                    shelfTitle.contains("Top Picks", ignoreCase = true)
+                            }
                         }
                         val topPopOutKeys = topPopOutShelves.map { it.key }.toSet()
 
-                        // 1. Top Movies / Top Series / Charts
-                        if (selectedCategory == HomeCategoryTab.MOVIES && categoryFeed.multiTabRankings.isNotEmpty()) {
+                        // 1. Top Movies / Top Series / Charts (MovieBox only)
+                        if (isCastleMode) {
+                            // Castle Movies/Series tabs display only native Castle sections & paginated grid below
+                        } else if (selectedCategory == HomeCategoryTab.MOVIES && categoryFeed.multiTabRankings.isNotEmpty()) {
                             categoryFeed.multiTabRankings.forEachIndexed { rIdx, (rankingTitle, tabMap) ->
                                 if (tabMap.values.any { it.isNotEmpty() }) {
                                     item(key = "movie_ranking_${rIdx}_$rankingTitle", contentType = "tabbed_ranked_shelf") {
@@ -1117,12 +1280,16 @@ fun HomeScreen(
                             val normalShelves = filteredHubShelves.filter {
                                 it.key !in topPopOutKeys
                             }
-                            val activeCollections = categoryFeed.collectionShelves.filter {
-                                it.items.isNotEmpty() && !isHiddenIndianPlatformSection(it.title)
+                            val activeCollections = if (isCastleMode) {
+                                emptyList()
+                            } else {
+                                categoryFeed.collectionShelves.filter {
+                                    it.items.isNotEmpty() && !isHiddenIndianPlatformSection(it.title)
+                                }
                             }
                             var popOutIdx = 0
                             var colIdx = 0
-                            var starsEmitted = categoryFeed.customStars.isEmpty()
+                            var starsEmitted = isCastleMode || categoryFeed.customStars.isEmpty()
                             val starsTitle = when (selectedCategory) {
                                 HomeCategoryTab.MOVIES -> "Hollywood Stars"
                                 HomeCategoryTab.SERIES -> "Drama Stars"
@@ -1236,6 +1403,71 @@ fun HomeScreen(
                                 }
                             }
 
+                            // Endless 3-Column Discovery Grid
+                            if (categoryFeed.items.isNotEmpty()) {
+                                val exploreHeading = when (selectedCategory) {
+                                    HomeCategoryTab.MOVIES -> "All Movies"
+                                    HomeCategoryTab.SERIES -> "All Series"
+                                    HomeCategoryTab.KIDS -> "All Kids & Cartoons"
+                                    HomeCategoryTab.INDIAN -> "All Indian"
+                                    else -> "Explore ${selectedCategory.label}"
+                                }
+                                item(key = "cat_grid_header_${selectedCategory.name}", contentType = "header") {
+                                    Text(
+                                        text = exploreHeading,
+                                        color = PureWhite,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = PlusJakartaSansFontFamily,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    )
+                                }
+
+                                val gridRows = categoryFeed.items.chunked(3)
+                                itemsIndexed(
+                                    items = gridRows,
+                                    key = { rowIdx, row -> "cat_row_${selectedCategory.name}_${rowIdx}_${row.firstOrNull()?.id ?: 0}" },
+                                    contentType = { _, _ -> "category_3col_row" }
+                                ) { _, rowItems ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rowItems.forEach { media ->
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                HomeCategoryGridCard(
+                                                    anime = media,
+                                                    onClick = { onAnimeClick(media.id) }
+                                                )
+                                            }
+                                        }
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+
+                                if (categoryFeed.isLoadingMore) {
+                                    item(key = "cat_loading_more_${selectedCategory.name}", contentType = "loading_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = themeColor,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1252,7 +1484,7 @@ fun HomeScreen(
                 }
 
                 // Pinned Home category tab bar: floats transparently over Hero banner at top,
-                // transitions smoothly to a muted dark translucent bar when scrolled down.
+                // transitions smoothly to a dark translucent bar when scrolled down.
                 HomeHeroTextTabBar(
                     selectedCategory = selectedCategory,
                     onSelectCategory = { tab ->
@@ -1260,6 +1492,7 @@ fun HomeScreen(
                         onCategorySelect(tab)
                     },
                     isFloatingOverHero = tabBarHasHero,
+                    isCastleMode = isCastleMode,
                     backdropAlpha = tabBarBackdropAlpha,
                     modifier = Modifier.align(Alignment.TopStart)
                 )
@@ -1277,6 +1510,12 @@ fun HomeScreen(
             onOpenDetails = { media -> onAnimeClick(media.id) }
         )
     }
+}
+
+private object MaQiHomeScrollState {
+    var lastCategory: String = ""
+    var firstVisibleIndex: Int = 0
+    var firstVisibleOffset: Int = 0
 }
 
 /**
@@ -1523,10 +1762,16 @@ private fun HomeCategoryPillBar(
     }
 }
 
-private object MaQiHomeScrollState {
-    var lastCategory: String = ""
-    var firstVisibleIndex: Int = 0
-    var firstVisibleOffset: Int = 0
+@Composable
+private fun HomeCategoryGridCard(
+    anime: Anime,
+    onClick: () -> Unit
+) {
+    MaQiEndlessGridCard(
+        anime = anime,
+        onClick = onClick,
+        testTagPrefix = "home_cat_card"
+    )
 }
 
 @Composable
@@ -1541,8 +1786,8 @@ private fun HomeShelfShimmerBlock() {
         ),
         label = "home_tab_shimmer_alpha"
     )
-    val baseColor = MaQiDesign.Card.copy(alpha = shimmerAlpha)
-    val elevatedColor = MaQiDesign.CardElevated.copy(alpha = shimmerAlpha)
+    val baseColor = com.example.ui.theme.MaQiDesign.Card.copy(alpha = shimmerAlpha)
+    val elevatedColor = com.example.ui.theme.MaQiDesign.CardElevated.copy(alpha = shimmerAlpha)
 
     Column(
         modifier = Modifier
@@ -1589,4 +1834,3 @@ private fun HomeShelfShimmerBlock() {
         }
     }
 }
-

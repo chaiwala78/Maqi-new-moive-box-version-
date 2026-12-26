@@ -1922,7 +1922,8 @@ fun shimmerBrush(
 @Composable
 fun OttPlatformsSection(
     onPlatformClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCastleMode: Boolean = false
 ) {
     val WhiteColor = Color(0xFFFFFFFF)
     val LightGreyText = Color(0xFFA3A3A3)
@@ -2037,23 +2038,25 @@ fun OttPlatformsSection(
                 }
             }
 
-            item {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.bouncyClickable(pressedScale = 0.90f) { onPlatformClick("Sony LIV") }
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.sony),
-                        contentDescription = "Sony LIV",
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
-                        contentScale = ContentScale.Crop
-                    )
-                    if (showLabels) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Sony LIV", color = LightGreyText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            if (!isCastleMode) {
+                item {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.bouncyClickable(pressedScale = 0.90f) { onPlatformClick("Sony LIV") }
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.sony),
+                            contentDescription = "Sony LIV",
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .border(0.75.dp, Color.White.copy(alpha = 0.10f), CircleShape),
+                            contentScale = ContentScale.Crop
+                        )
+                        if (showLabels) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("Sony LIV", color = LightGreyText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }

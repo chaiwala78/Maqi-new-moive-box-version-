@@ -14,7 +14,6 @@ import com.example.data.api.ResilientDns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 
@@ -63,6 +62,12 @@ open class MaQiApplication : Application(), ImageLoaderFactory {
         // Pre-create Chromium WebView Code Cache directories asynchronously off the main UI thread
         applicationScope.launch {
             ensureWebViewDirectories(this@MaQiApplication)
+            // Remove legacy duplicate OkHttp image disk cache (images now live solely in Coil's image_cache)
+            try {
+                val legacyImageHttpCache = File(cacheDir, "image_http_cache")
+                if (legacyImageHttpCache.exists()) legacyImageHttpCache.deleteRecursively()
+            } catch (_: Throwable) {
+            }
             // Restore any paused/interrupted download queue items across app restarts
             com.example.data.downloader.DownloadManager.restorePersistedDownloads(this@MaQiApplication)
             // Sync throttled device heartbeat telemetry (tracks guests & registered installs safely)
@@ -78,13 +83,12 @@ open class MaQiApplication : Application(), ImageLoaderFactory {
         fun createImageLoader(context: Context): ImageLoader {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             val isLowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 128
-            val httpCacheBytes = if (isLowRam) 48L * 1024 * 1024 else 80L * 1024 * 1024
             val memPercent = if (isLowRam) 0.18 else 0.28
             val diskCacheBytes = if (isLowRam) 90L * 1024 * 1024 else 150L * 1024 * 1024
 
+            // No OkHttp disk cache here: Coil's DiskCache("image_cache") handles image disk storage once.
             val imageHttpClient = OkHttpClient.Builder()
                 .dns(ResilientDns)
-                .cache(Cache(context.cacheDir.resolve("image_http_cache"), httpCacheBytes))
                 .connectionPool(ConnectionPool(if (isLowRam) 8 else 12, 5, TimeUnit.MINUTES))
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)

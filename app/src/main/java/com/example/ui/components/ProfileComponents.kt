@@ -59,10 +59,11 @@ fun ProfileRowWithIconAndText(
     iconTint: Color = Color(0xFFA1A2AA),
     onClick: () -> Unit,
     showChevron: Boolean = true,
-    rightContent: @Composable (() -> Unit)? = null
+    rightContent: @Composable (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .minimumInteractiveComponentSize()

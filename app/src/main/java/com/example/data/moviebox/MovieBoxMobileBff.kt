@@ -522,8 +522,10 @@ object MovieBoxMobileBff {
                             words.add(w.trim())
                         }
                     }
-                    markMobileHostHealthy(host)
-                    return@withContext Result.success(words.distinct().take(8))
+                    if (words.isNotEmpty()) {
+                        markMobileHostHealthy(host)
+                        return@withContext Result.success(words.distinct().take(8))
+                    }
                 }
             } catch (e: Exception) {
                 lastErr = e.message ?: "err"
@@ -760,6 +762,7 @@ object MovieBoxMobileBff {
         val subtitlesText = d.optString("subtitles").trim().ifBlank { fallback.subtitlesText }
 
         val seasons = mutableListOf<MovieBoxSeason>()
+        val inlineEpisodeMeta = LinkedHashMap<String, MovieBoxEpisodeMeta>()
         val seasonRoot = executeAuthedJson("GET", "/wefeed-mobile-bff/subject-api/season-info?subjectId=$sid")
         val seasonsArr = seasonRoot?.optJSONObject("data")?.optJSONArray("seasons")
         if (seasonsArr != null) {
@@ -781,6 +784,12 @@ object MovieBoxMobileBff {
                     .mapNotNull { it.trim().toIntOrNull()?.takeIf { n -> n > 0 } }
                     .distinct()
                     .sorted()
+                val inlineEps = sObj.optJSONArray("episodes") ?: sObj.optJSONArray("episodeList")
+                if (inlineEps != null && se > 0) {
+                    val tempMap = LinkedHashMap<Int, MovieBoxEpisodeMeta>()
+                    parseEpisodeMetaArray(inlineEps, se, tempMap)
+                    tempMap.forEach { (epNum, meta) -> inlineEpisodeMeta["${se}_$epNum"] = meta }
+                }
                 if (se > 0) {
                     seasons.add(MovieBoxSeason(se, maxEp, resList.distinct().sortedDescending(), allEpList))
                 }
@@ -894,9 +903,126 @@ object MovieBoxMobileBff {
                 dubs = MovieBoxCatalogBridge.sortDubsForIndia(dubs, sid),
                 cast = cast.take(18),
                 crew = crew.take(8),
-                recommendations = cleanedRecs
+                recommendations = cleanedRecs,
+                episodeMeta = inlineEpisodeMeta
             )
         )
+    }
+
+    private val episodeMetaCache = java.util.concurrent.ConcurrentHashMap<String, Map<Int, MovieBoxEpisodeMeta>>()
+
+    private fun isGenericEpisodeLabel(rawTitle: String, epNum: Int): Boolean {
+        val cleaned = rawTitle.trim()
+        if (cleaned.isBlank()) return true
+        val lower = cleaned.lowercase()
+        if (lower == "episode $epNum" || lower == "ep $epNum" || lower == "ep$epNum" || lower == "e$epNum") return true
+        if (Regex("^s\\d+\\s*e(?:p)?\\s*\\d+$", RegexOption.IGNORE_CASE).matches(cleaned)) return true
+        if (Regex("^(?:episode|ep|e)\\s*[:\\-#.]?\\s*\\d+$", RegexOption.IGNORE_CASE).matches(cleaned)) return true
+        return cleaned.all { it.isDigit() }
+    }
+
+    private fun extractEpisodeImageUrl(obj: JSONObject): String {
+        val coverUrl = obj.optJSONObject("cover")?.optString("url").orEmpty().trim()
+        if (coverUrl.startsWith("http")) return coverUrl
+        val stillUrl = obj.optJSONObject("still")?.optString("url").orEmpty().trim()
+        if (stillUrl.startsWith("http")) return stillUrl
+        val thumbObjUrl = obj.optJSONObject("thumbnail")?.optString("url").orEmpty().trim()
+        if (thumbObjUrl.startsWith("http")) return thumbObjUrl
+        val imageObjUrl = obj.optJSONObject("image")?.optString("url").orEmpty().trim()
+        if (imageObjUrl.startsWith("http")) return imageObjUrl
+        listOf("cover", "coverUrl", "thumbnail", "thumbnailUrl", "stillUrl", "imageUrl", "image_url").forEach { key ->
+            val v = obj.optString(key).trim()
+            if (v.startsWith("http")) return v
+        }
+        return ""
+    }
+
+    private fun parseEpisodeMetaArray(
+        arr: JSONArray,
+        seasonNumber: Int,
+        out: MutableMap<Int, MovieBoxEpisodeMeta>
+    ) {
+        for (i in 0 until arr.length()) {
+            val e = arr.optJSONObject(i) ?: continue
+            val epNum = listOf("ep", "episode", "episodeNumber", "episode_number", "videoNum", "num")
+                .firstNotNullOfOrNull { key ->
+                    val v = e.optInt(key, -1)
+                    if (v > 0) v else null
+                } ?: continue
+            val rawTitle = listOf("epTitle", "episodeTitle", "episode_title", "title", "name")
+                .map { e.optString(it).trim() }
+                .firstOrNull { !isGenericEpisodeLabel(it, epNum) }
+                .orEmpty()
+            val thumb = extractEpisodeImageUrl(e)
+            val overview = listOf("description", "overview", "plot", "summary")
+                .map { e.optString(it).trim() }
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
+
+            if (rawTitle.isNotBlank() || thumb.isNotBlank() || overview.isNotBlank()) {
+                val prev = out[epNum]
+                out[epNum] = MovieBoxEpisodeMeta(
+                    seasonNumber = seasonNumber,
+                    episodeNumber = epNum,
+                    title = rawTitle.ifBlank { prev?.title.orEmpty() },
+                    thumbnailUrl = thumb.ifBlank { prev?.thumbnailUrl.orEmpty() },
+                    overview = overview.ifBlank { prev?.overview.orEmpty() }
+                )
+            }
+        }
+    }
+
+    /**
+     * Fetches real MovieBox episode titles, thumbnails, and synopses for a season (cached in-memory).
+     * Gracefully returns emptyMap() if the upstream subject has no rich per-episode metadata.
+     */
+    suspend fun fetchEpisodeMetadata(
+        subjectId: String,
+        seasonNumber: Int,
+        maxPages: Int = 3
+    ): Map<Int, MovieBoxEpisodeMeta> = withContext(Dispatchers.IO) {
+        val sid = subjectId.trim()
+        if (sid.isBlank() || seasonNumber <= 0) return@withContext emptyMap()
+        val cacheKey = "$sid:$seasonNumber"
+        episodeMetaCache[cacheKey]?.let { return@withContext it }
+
+        val collected = LinkedHashMap<Int, MovieBoxEpisodeMeta>()
+        val perPage = 50
+        for (page in 1..maxPages.coerceIn(1, 6)) {
+            val path = if (page == 1) {
+                "/wefeed-mobile-bff/subject-api/episode-list?subjectId=$sid&se=$seasonNumber&page=$page&perPage=$perPage"
+            } else {
+                "/wefeed-mobile-bff/subject-api/episode-more?subjectId=$sid&se=$seasonNumber&page=$page&perPage=$perPage"
+            }
+            var root = executeAuthedJson("GET", path)
+            if (root == null && page > 1) {
+                root = executeAuthedJson(
+                    "GET",
+                    "/wefeed-mobile-bff/subject-api/episode-list?subjectId=$sid&se=$seasonNumber&page=$page&perPage=$perPage"
+                )
+            }
+            val dataObj = root?.optJSONObject("data") ?: break
+            val listArr = dataObj.optJSONArray("episodes")
+                ?: dataObj.optJSONArray("items")
+                ?: dataObj.optJSONArray("list")
+                ?: dataObj.optJSONArray("episodeList")
+                ?: JSONArray()
+            if (listArr.length() == 0) break
+
+            val sizeBefore = collected.size
+            parseEpisodeMetaArray(listArr, seasonNumber, collected)
+            val pager = dataObj.optJSONObject("pager")
+            val hasMore = pager?.optBoolean("hasMore", false) ?: (listArr.length() >= perPage)
+            if (!hasMore || (page > 1 && collected.size == sizeBefore)) break
+        }
+
+        if (collected.isNotEmpty()) {
+            episodeMetaCache[cacheKey] = collected
+        } else {
+            // Cache empty lookup for this session to avoid repeating 404/empty calls
+            episodeMetaCache[cacheKey] = emptyMap()
+        }
+        collected
     }
 
     /**
@@ -939,6 +1065,7 @@ object MovieBoxMobileBff {
                 .trim()
             val sizeBytes = s.optString("size").toLongOrNull() ?: s.optLong("size", 0L)
             val durationSec = parseDurationSeconds(s)
+
             val rawRes = s.optString("resolutions")
             val resInt = rawRes.split(",")
                 .mapNotNull { it.trim().toIntOrNull() }

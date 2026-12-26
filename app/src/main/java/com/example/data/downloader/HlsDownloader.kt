@@ -55,6 +55,10 @@ class HlsDownloader(private val context: Context) {
         private const val MAX_SEGMENT_RETRIES = 5
         private const val MAX_DIRECT_RECONNECTS = 5
         const val DEFAULT_HLS_PARALLEL_WORKERS = 4 // Prevents CDN 429/503 throttling & socket resets
+        private const val DIRECT_PARALLEL_WORKERS = 4
+        private const val MIN_PARALLEL_BYTES = 8L * 1024L * 1024L // 8 MB threshold
+        private const val MAX_CHUNK_RETRIES = 4
+        private const val CHUNKS_FILE_NAME = "chunks.json"
         private const val PROGRESS_FILE_NAME = "progress.json"
         private const val META_FILE_NAME = "request_meta.json"
         private const val SUBTITLES_FILE_NAME = "subtitles.json"
@@ -153,7 +157,7 @@ class HlsDownloader(private val context: Context) {
             quality = normalizedQuality,
             language = targetLanguage
         )
-        val downloadDir = File(context.filesDir, "downloads/$dirName").apply { mkdirs() }
+        val downloadDir = DownloadStorage.resolveDownloadDir(context, dirName).apply { mkdirs() }
         val metaFile = File(downloadDir, META_FILE_NAME)
 
         // 1. Save or restore request metadata for rock-solid resume after app kills
@@ -254,7 +258,7 @@ class HlsDownloader(private val context: Context) {
             downloadOfflineSubtitles(downloadDir, extractResult.subtitleTracks, extractResult.headers)
         }
 
-        // 3. If initial stream is adaptive MPEG-DASH (.mpd), try resolving a direct MP4/HLS bypassing cache
+        // 3. If initial stream is adaptive MPEG-DASH (.mpd), try resolving a direct MP4 from v1.5.1 H5/Web first
         val isInitialDash = extractResult.url.contains(".mpd", ignoreCase = true) ||
             extractResult.streamLinks.firstOrNull { it.url == extractResult.url }?.type.equals("dash", ignoreCase = true)
         if (isInitialDash) {
@@ -323,8 +327,8 @@ class HlsDownloader(private val context: Context) {
                         episodeNumber,
                         targetQuality,
                         targetLanguage,
-                        bypassCache = true,
-                        allowDashFallback = true
+                        allowDashFallback = true,
+                        bypassCache = true
                     ) ?: throw e
                     val freshHeaders = mergeDefaultHeaders(fresh.headers)
                     saveRequestMeta(metaFile, fallbackUri, fresh.url, freshHeaders, fresh.subtitleTracks)
@@ -395,9 +399,6 @@ class HlsDownloader(private val context: Context) {
                         excludeUrl = extractResult.url,
                         bypassCache = true
                     ) ?: throw e
-                    if (fresh.url.contains(".mpd", ignoreCase = true)) {
-                        throw StreamExtractionException("Fresh download mirror unavailable (adaptive stream only).")
-                    }
                     extractResult = fresh.copy(headers = mergeDefaultHeaders(fresh.headers))
                     saveRequestMeta(metaFile, fallbackUri, extractResult.url, extractResult.headers, extractResult.subtitleTracks)
                     downloadDirectMp4WithResume(
@@ -663,6 +664,39 @@ class HlsDownloader(private val context: Context) {
             targetFile.delete()
         }
 
+        // Fast 4-thread parallel HTTP Range chunk downloader for large MP4/MKV files (>= 8 MB).
+        // Safely skips parallel mode if a legacy single-stream `.part` exists without `chunks.json`.
+        val chunksFile = File(downloadDir, CHUNKS_FILE_NAME)
+        val hasLegacySinglePart = partFile.exists() && partFile.length() > 0L && !chunksFile.exists()
+        if (!hasLegacySinglePart) {
+            val totalProbedBytes = if (chunksFile.exists()) {
+                readChunkedTotalBytes(chunksFile) ?: probeParallelRangeSupport(streamUrl, headers)
+            } else {
+                probeParallelRangeSupport(streamUrl, headers)
+            }
+            if (totalProbedBytes != null && totalProbedBytes >= MIN_PARALLEL_BYTES) {
+                try {
+                    return downloadDirectMp4Parallel(
+                        streamUrl = streamUrl,
+                        headers = headers,
+                        downloadDir = downloadDir,
+                        partFile = partFile,
+                        targetFile = targetFile,
+                        chunksFile = chunksFile,
+                        totalBytes = totalProbedBytes,
+                        qualityTag = qualityTag,
+                        languageTag = languageTag,
+                        isPauseRequested = isPauseRequested,
+                        onProgress = onProgress
+                    )
+                } catch (e: UnsupportedParallelRangeException) {
+                    Log.w(TAG, "CDN declined parallel Range (${e.message}); falling back to single-stream download")
+                    chunksFile.delete()
+                    partFile.delete()
+                }
+            }
+        }
+
         var lastReconnectError: Exception? = null
         var finishedStream = false
 
@@ -674,9 +708,9 @@ class HlsDownloader(private val context: Context) {
 
             var existingBytes = if (partFile.exists() && partFile.isFile) partFile.length() else 0L
             val reqBuilder = Request.Builder().url(streamUrl)
-            applySafeHeaders(reqBuilder, headers)
+            headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
             if (existingBytes > 0L) {
-                reqBuilder.header("Range", "bytes=$existingBytes-")
+                reqBuilder.addHeader("Range", "bytes=$existingBytes-")
             }
 
             try {
@@ -826,6 +860,280 @@ class HlsDownloader(private val context: Context) {
         )
     }
 
+    private class UnsupportedParallelRangeException(message: String) : IOException(message)
+
+    private data class DownloadChunk(
+        val index: Int,
+        val start: Long,
+        val end: Long,
+        @Volatile var done: Long = 0L
+    ) {
+        val length: Long get() = (end - start + 1L).coerceAtLeast(0L)
+        val isComplete: Boolean get() = done >= length
+    }
+
+    private fun readChunkedTotalBytes(chunksFile: File): Long? {
+        return try {
+            val json = JSONObject(chunksFile.readText())
+            json.optLong("totalBytes", -1L).takeIf { it >= MIN_PARALLEL_BYTES }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun loadChunks(chunksFile: File, expectedTotalBytes: Long): List<DownloadChunk>? {
+        return try {
+            if (!chunksFile.exists()) return null
+            val json = JSONObject(chunksFile.readText())
+            if (json.optLong("totalBytes", -1L) != expectedTotalBytes) return null
+            val arr = json.optJSONArray("chunks") ?: return null
+            val list = mutableListOf<DownloadChunk>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: return null
+                val start = obj.optLong("start", -1L)
+                val end = obj.optLong("end", -1L)
+                val done = obj.optLong("done", 0L).coerceAtLeast(0L)
+                if (start < 0L || end < start) return null
+                list.add(DownloadChunk(index = i, start = start, end = end, done = done.coerceAtMost(end - start + 1L)))
+            }
+            list.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveChunks(chunksFile: File, totalBytes: Long, chunks: List<DownloadChunk>) {
+        try {
+            val arr = JSONArray()
+            chunks.forEach { c ->
+                arr.put(
+                    JSONObject().apply {
+                        put("start", c.start)
+                        put("end", c.end)
+                        put("done", c.done)
+                    }
+                )
+            }
+            val payload = JSONObject().apply {
+                put("totalBytes", totalBytes)
+                put("chunks", arr)
+            }
+            val tmp = File(chunksFile.parentFile, "${chunksFile.name}.tmp")
+            tmp.writeText(payload.toString())
+            if (!tmp.renameTo(chunksFile)) {
+                chunksFile.writeText(payload.toString())
+                tmp.delete()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun probeParallelRangeSupport(
+        streamUrl: String,
+        headers: Map<String, String>
+    ): Long? {
+        return try {
+            val reqBuilder = Request.Builder()
+                .url(streamUrl)
+                .addHeader("Range", "bytes=0-0")
+            headers.forEach { (k, v) ->
+                if (!k.equals("Range", ignoreCase = true)) reqBuilder.addHeader(k, v)
+            }
+            executeWithDnsFallback(reqBuilder.build()).use { resp ->
+                if (resp.code != 206) return null
+                val contentRange = resp.header("Content-Range").orEmpty()
+                val total = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(contentRange)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.toLongOrNull()
+                    ?: return null
+                // Drain 1 byte cleanly to reuse connection in pool
+                resp.body?.byteStream()?.use { it.read() }
+                total.takeIf { it >= MIN_PARALLEL_BYTES }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun downloadDirectMp4Parallel(
+        streamUrl: String,
+        headers: Map<String, String>,
+        downloadDir: File,
+        partFile: File,
+        targetFile: File,
+        chunksFile: File,
+        totalBytes: Long,
+        qualityTag: String,
+        languageTag: String,
+        isPauseRequested: () -> Boolean,
+        onProgress: suspend (downloadedSegments: Int, totalSegments: Int, downloadedBytes: Long, totalBytes: Long, speedFormatted: String) -> Unit
+    ): HlsDownloadResult {
+        val loaded = loadChunks(chunksFile, totalBytes)
+        val chunks = if (loaded != null && partFile.exists() && partFile.length() == totalBytes) {
+            loaded
+        } else {
+            val workerCount = DIRECT_PARALLEL_WORKERS.coerceAtLeast(2)
+            val baseSize = totalBytes / workerCount
+            val fresh = (0 until workerCount).map { idx ->
+                val start = idx * baseSize
+                val end = if (idx == workerCount - 1) totalBytes - 1L else ((idx + 1) * baseSize) - 1L
+                DownloadChunk(index = idx, start = start, end = end, done = 0L)
+            }
+            val alreadyAvailable = try {
+                StatFs(downloadDir.absolutePath).availableBytes
+            } catch (_: Exception) {
+                Long.MAX_VALUE
+            }
+            if (alreadyAvailable < totalBytes + MIN_STORAGE_RESERVE_BYTES) {
+                throw StorageFullException("Not enough storage space for this download.")
+            }
+            RandomAccessFile(partFile, "rw").use { it.setLength(totalBytes) }
+            saveChunks(chunksFile, totalBytes, fresh)
+            fresh
+        }
+
+        val initialDone = chunks.sumOf { it.done }
+        val totalDownloadedAtomic = java.util.concurrent.atomic.AtomicLong(initialDone)
+        val speedBytesAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+        val speedTimerAtomic = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val currentSpeedRef = java.util.concurrent.atomic.AtomicReference("0.0 MB/s")
+        val lastEmitAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+        val lastSaveAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+        val saveMutex = kotlinx.coroutines.sync.Mutex()
+
+        Log.d(TAG, "Starting $DIRECT_PARALLEL_WORKERS-worker parallel MP4 download (${totalBytes / (1024 * 1024)} MB, resumed=${initialDone / (1024 * 1024)} MB)")
+
+        try {
+            kotlinx.coroutines.coroutineScope {
+                val jobs = chunks.map { chunk ->
+                    async(Dispatchers.IO) {
+                        if (chunk.isComplete) return@async
+                        var lastErr: Exception? = null
+                        for (attempt in 0..MAX_CHUNK_RETRIES) {
+                            coroutineContext.ensureActive()
+                            if (isPauseRequested()) throw DownloadPausedException()
+                            if (chunk.isComplete) break
+
+                            val rangeStart = chunk.start + chunk.done
+                            val reqBuilder = Request.Builder().url(streamUrl)
+                            headers.forEach { (k, v) ->
+                                if (!k.equals("Range", ignoreCase = true)) reqBuilder.addHeader(k, v)
+                            }
+                            reqBuilder.addHeader("Range", "bytes=$rangeStart-${chunk.end}")
+
+                            try {
+                                executeWithDnsFallback(reqBuilder.build()).use { resp ->
+                                    if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
+                                        throw IOException("HTTP ${resp.code} downloading parallel chunk ${chunk.index}")
+                                    }
+                                    if (resp.code != 206) {
+                                        throw UnsupportedParallelRangeException("Expected HTTP 206, got ${resp.code}")
+                                    }
+                                    val body = resp.body ?: throw IOException("Empty chunk body")
+                                    RandomAccessFile(partFile, "rw").use { raf ->
+                                        raf.seek(rangeStart)
+                                        val buf = ByteArray(128 * 1024)
+                                        val input = body.byteStream()
+                                        while (true) {
+                                            coroutineContext.ensureActive()
+                                            if (isPauseRequested()) throw DownloadPausedException()
+                                            val remaining = chunk.length - chunk.done
+                                            if (remaining <= 0L) break
+                                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                            val read = input.read(buf, 0, toRead)
+                                            if (read == -1) break
+                                            raf.write(buf, 0, read)
+                                            chunk.done += read
+                                            val totalNow = totalDownloadedAtomic.addAndGet(read.toLong())
+                                            val speedAccum = speedBytesAtomic.addAndGet(read.toLong())
+
+                                            val now = System.currentTimeMillis()
+                                            val prevTimer = speedTimerAtomic.get()
+                                            val delta = now - prevTimer
+                                            if (delta >= 650L && speedTimerAtomic.compareAndSet(prevTimer, now)) {
+                                                speedBytesAtomic.set(0L)
+                                                val mbPerSec = ((speedAccum * 1000.0) / delta) / (1024.0 * 1024.0)
+                                                currentSpeedRef.set(String.format(Locale.US, "%.1f MB/s", mbPerSec))
+                                            }
+                                            val prevSave = lastSaveAtomic.get()
+                                            if (now - prevSave >= 700L && lastSaveAtomic.compareAndSet(prevSave, now)) {
+                                                saveMutex.lock()
+                                                try {
+                                                    saveChunks(chunksFile, totalBytes, chunks)
+                                                } finally {
+                                                    saveMutex.unlock()
+                                                }
+                                            }
+                                            val prevEmit = lastEmitAtomic.get()
+                                            if (now - prevEmit >= 280L && lastEmitAtomic.compareAndSet(prevEmit, now)) {
+                                                checkAvailableStorage()
+                                                val pct = ((totalNow * 100L) / totalBytes).toInt().coerceIn(1, 99)
+                                                onProgress(pct, 100, totalNow, totalBytes, currentSpeedRef.get())
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!chunk.isComplete) {
+                                    throw IOException("Chunk ${chunk.index} ended early (${chunk.done}/${chunk.length})")
+                                }
+                                lastErr = null
+                                break
+                            } catch (e: Exception) {
+                                if (e is DownloadPausedException ||
+                                    e is kotlinx.coroutines.CancellationException ||
+                                    e is StorageFullException ||
+                                    e is UnsupportedParallelRangeException
+                                ) {
+                                    throw e
+                                }
+                                lastErr = e
+                                val msg = e.message?.lowercase().orEmpty()
+                                if (msg.contains("http 401") || msg.contains("http 403") || msg.contains("http 404") || attempt == MAX_CHUNK_RETRIES) {
+                                    throw e
+                                }
+                                Log.w(TAG, "Chunk ${chunk.index} retry ${attempt + 1}/$MAX_CHUNK_RETRIES: ${e.message}")
+                                kotlinx.coroutines.delay(900L * (attempt + 1))
+                            }
+                        }
+                        if (lastErr != null) throw lastErr
+                    }
+                }
+                jobs.forEach { it.await() }
+            }
+        } finally {
+            saveChunks(chunksFile, totalBytes, chunks)
+        }
+
+        val finalDone = chunks.sumOf { it.done }
+        if (finalDone < totalBytes || partFile.length() < totalBytes) {
+            throw IOException("Parallel download incomplete ($finalDone / $totalBytes bytes)")
+        }
+
+        chunksFile.delete()
+        if (targetFile.exists()) targetFile.delete()
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            partFile.delete()
+        }
+
+        val finalSize = targetFile.length()
+        if (finalSize < 512L * 1024L) {
+            targetFile.delete()
+            throw IOException("Downloaded file is incomplete ($finalSize bytes)")
+        }
+        onProgress(100, 100, finalSize, finalSize, "Completed")
+
+        return HlsDownloadResult(
+            localM3u8Path = targetFile.absolutePath,
+            localDirPath = downloadDir.absolutePath,
+            totalBytes = finalSize,
+            totalSegments = 100,
+            quality = qualityTag,
+            language = languageTag
+        )
+    }
+
     /**
      * Resolves a `tmdb://movie/<id>` or `tmdb://tv/<id>/<season>/<episode>` URI via DirectStreamResolver,
      * prioritizing `downloadLinks` (direct MP4/MKV on PixelDrain, Cloudflare R2, FSLv2) for fast downloading.
@@ -838,8 +1146,8 @@ class HlsDownloader(private val context: Context) {
         targetQuality: String,
         targetLanguage: String,
         excludeUrl: String = "",
-        bypassCache: Boolean = false,
-        allowDashFallback: Boolean = false
+        allowDashFallback: Boolean = false,
+        bypassCache: Boolean = false
     ): ExtractResult? {
         val cleaned = tmdbUri.removePrefix("tmdb://")
         val pathPart = cleaned.substringBefore("?")
@@ -855,7 +1163,17 @@ class HlsDownloader(private val context: Context) {
         val isMovie = mediaType.equals("movie", ignoreCase = true)
         val isAnime = mediaType.equals("anime", ignoreCase = true)
 
-        val extracted: ExtractResult = if (
+        val extracted: ExtractResult = (if (com.example.data.castle.CastleCatalogBridge.isCastleId(tmdbId)) {
+            com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
+                localId = tmdbId,
+                titleFallback = title,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                castleLanguageOverride = dubSubjectId.takeIf { it.isNotBlank() }
+                    ?: targetLanguage.takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) },
+                audioLabelOverride = targetLanguage.takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) }
+            )
+        } else if (
             com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(tmdbId) || dubSubjectId.isNotBlank()
         ) {
             val baseSubject = if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(tmdbId)) {
@@ -898,7 +1216,7 @@ class HlsDownloader(private val context: Context) {
                 isAnime = isAnime,
                 preferredAudio = if (targetLanguage.contains("en", ignoreCase = true) || targetLanguage.contains("orig", ignoreCase = true)) "en" else "hi"
             )
-        } ?: return null
+        }) ?: return null
 
         val allPool = (extracted.downloadLinks + extracted.streamLinks).distinctBy { it.url }
         val nonDashPool = allPool.filter { !it.type.equals("dash", ignoreCase = true) && !it.url.contains(".mpd", ignoreCase = true) }
@@ -953,18 +1271,14 @@ class HlsDownloader(private val context: Context) {
             return true
         }
         return try {
-            val reqBuilder = Request.Builder().url(url).header("Range", "bytes=0-255")
-            applySafeHeaders(reqBuilder, headers, skipRange = true)
-            executeWithDnsFallback(reqBuilder.build()).use { resp ->
+            val reqBuilder = Request.Builder().url(url).addHeader("Range", "bytes=0-128")
+            headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val ct = resp.header("Content-Type")?.lowercase().orEmpty()
                 if (ct.contains("mpegurl") || ct.contains("m3u8")) return true
                 if (ct.contains("video/") || ct.contains("octet-stream") || ct.contains("matroska")) return false
-                val bytes = resp.body?.source()?.let { src ->
-                    val chunk = ByteArray(256)
-                    val read = src.read(chunk)
-                    if (read > 0) chunk.copyOf(read) else ByteArray(0)
-                } ?: ByteArray(0)
-                String(bytes, Charsets.UTF_8).trimStart().startsWith("#EXTM3U")
+                val peek = resp.body?.string().orEmpty()
+                peek.trimStart().startsWith("#EXTM3U")
             }
         } catch (_: Exception) {
             false
@@ -984,8 +1298,8 @@ class HlsDownloader(private val context: Context) {
                 val localSubFile = File(downloadDir, "sub_${idx}_$safeLang.$ext")
                 if (!localSubFile.exists() || localSubFile.length() == 0L) {
                     val reqBuilder = Request.Builder().url(sub.url)
-                    applySafeHeaders(reqBuilder, headers)
-                    executeWithDnsFallback(reqBuilder.build()).use { resp ->
+                    headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                         if (resp.isSuccessful) {
                             val content = resp.body?.bytes()
                             if (content != null && content.isNotEmpty()) {
@@ -1165,7 +1479,9 @@ class HlsDownloader(private val context: Context) {
             }
             try {
                 val requestBuilder = Request.Builder().url(url)
-                applySafeHeaders(requestBuilder, headers)
+                headers.forEach { (key, value) ->
+                    requestBuilder.addHeader(key, value)
+                }
 
                 executeWithDnsFallback(requestBuilder.build()).use { response ->
                     if (!response.isSuccessful) {
@@ -1229,7 +1545,7 @@ class HlsDownloader(private val context: Context) {
 
     private fun checkAvailableStorage() {
         try {
-            val stat = StatFs(context.filesDir.absolutePath)
+            val stat = StatFs(DownloadStorage.getSelectedDownloadRoot(context).absolutePath)
             val availableBytes = stat.availableBytes
             if (availableBytes < MIN_STORAGE_RESERVE_BYTES) {
                 throw StorageFullException("Storage space is critically low (< 50 MB available).")

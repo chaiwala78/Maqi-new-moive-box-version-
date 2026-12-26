@@ -63,14 +63,26 @@ fun MediaPlayerScreen(
 
     val sharedPrefs = remember(context) { context.getSharedPreferences("aniflux_profile_prefs", Context.MODE_PRIVATE) }
     val effectiveAnimeId = animeId ?: anime?.id ?: 0
+    val isCastleTarget = com.example.data.castle.CastleCatalogBridge.isCastleId(effectiveAnimeId)
     val isMovieBoxTarget = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(effectiveAnimeId)
     val resolvedMovieBoxSubject = remember(effectiveAnimeId) {
         if (isMovieBoxTarget) com.example.data.moviebox.MovieBoxCatalogBridge.resolve(effectiveAnimeId) else null
     }
+    val resolvedCastleSubject = remember(effectiveAnimeId) {
+        if (isCastleTarget) com.example.data.castle.CastleCatalogBridge.resolve(effectiveAnimeId) else null
+    }
     var availableDubs by remember(effectiveAnimeId, movieBoxDubs) {
-        val cachedDubs = if (isMovieBoxTarget) {
-            com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(effectiveAnimeId)?.dubs.orEmpty()
-        } else emptyList()
+        val cachedDubs = when {
+            isCastleTarget -> {
+                com.example.data.castle.CastleCatalogBridge.resolveDetail(effectiveAnimeId)
+                    ?.let { com.example.data.castle.CastleCatalogBridge.toDubVariants(it) }
+                    .orEmpty()
+            }
+            isMovieBoxTarget -> {
+                com.example.data.moviebox.MovieBoxCatalogBridge.resolveDetail(effectiveAnimeId)?.dubs.orEmpty()
+            }
+            else -> emptyList()
+        }
         val initial = when {
             cachedDubs.size > 1 -> cachedDubs
             movieBoxDubs.size > 1 -> movieBoxDubs
@@ -78,7 +90,7 @@ fun MediaPlayerScreen(
             else -> movieBoxDubs
         }
         mutableStateOf(
-            com.example.data.moviebox.MovieBoxCatalogBridge.sortDubsForIndia(
+            if (isCastleTarget) initial else com.example.data.moviebox.MovieBoxCatalogBridge.sortDubsForIndia(
                 initial,
                 resolvedMovieBoxSubject?.subjectId.orEmpty()
             )
@@ -90,11 +102,26 @@ fun MediaPlayerScreen(
     var activeDubLanguage by remember(effectiveAnimeId) {
         mutableStateOf<String?>(null)
     }
-    val activeProviderTag = if (isMovieBoxTarget) "MOVIEBOX_DIRECT" else "DIRECT"
+    val activeProviderTag = when {
+        isCastleTarget -> "CASTLE_DIRECT"
+        isMovieBoxTarget -> "MOVIEBOX_DIRECT"
+        else -> "DIRECT"
+    }
     var isPlayingOffline by remember { mutableStateOf(false) }
 
     // Ensure dub variants are loaded even when player is launched directly from Home / Search / Continue Watching
-    LaunchedEffect(effectiveAnimeId, resolvedMovieBoxSubject?.subjectId) {
+    LaunchedEffect(effectiveAnimeId, resolvedMovieBoxSubject?.subjectId, resolvedCastleSubject?.movieId) {
+        if (isCastleTarget) {
+            val castleSubj = resolvedCastleSubject ?: return@LaunchedEffect
+            if (availableDubs.isEmpty()) {
+                com.example.data.castle.CastleClient.getDetail(castleSubj.movieId).onSuccess { detail ->
+                    com.example.data.castle.CastleCatalogBridge.cacheDetail(effectiveAnimeId, detail)
+                    val variants = com.example.data.castle.CastleCatalogBridge.toDubVariants(detail)
+                    if (variants.isNotEmpty()) availableDubs = variants
+                }
+            }
+            return@LaunchedEffect
+        }
         if (!isMovieBoxTarget) return@LaunchedEffect
         val baseSubj = resolvedMovieBoxSubject ?: return@LaunchedEffect
         if (availableDubs.size <= 1) {
@@ -208,12 +235,14 @@ fun MediaPlayerScreen(
     }
 
     val isMovie = when {
+        resolvedCastleSubject != null -> !resolvedCastleSubject.isTvShow
         resolvedMovieBoxSubject != null -> !resolvedMovieBoxSubject.isSeries
-        isMovieBoxTarget && anime != null -> anime.status.equals("MOVIE", ignoreCase = true) || anime.type.equals("MOVIE", ignoreCase = true)
-        else -> anime?.isMovie ?: (animeId != null && !com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(animeId) && animeId >= 10_000_000)
+        (isMovieBoxTarget || isCastleTarget) && anime != null ->
+            anime.status.equals("MOVIE", ignoreCase = true) || anime.type.equals("MOVIE", ignoreCase = true)
+        else -> anime?.isMovie ?: (animeId != null && !com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(animeId) && !com.example.data.castle.CastleCatalogBridge.isCastleId(animeId) && animeId >= 10_000_000)
     }
     val tmdbId = when {
-        isMovieBoxTarget -> effectiveAnimeId
+        isMovieBoxTarget || isCastleTarget -> effectiveAnimeId
         animeId != null -> if (animeId >= 10_000_000) animeId - 10_000_000 else animeId
         anime != null -> if (anime.id >= 10_000_000) anime.id - 10_000_000 else anime.id
         else -> 100922
@@ -292,9 +321,10 @@ fun MediaPlayerScreen(
                 list
             }
 
+            val isM3u8 = dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true)
             val offlineType = when {
                 com.example.data.downloader.OfflineDashHelper.isDashMarkerPath(dl.localM3u8Path) -> "dash"
-                dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true) -> "hls"
+                isM3u8 -> "hls"
                 else -> "mp4"
             }
             isPlayingOffline = true
@@ -338,14 +368,15 @@ fun MediaPlayerScreen(
             )
         } else null
 
-        val extracted: ExtractResult? = com.example.data.moviebox.MovieBoxStreamBridge.resolveToExtractResult(
+        val extracted: ExtractResult? = com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
             localId = effectiveAnimeId,
             anime = anime,
             titleFallback = title,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
-            overrideSubject = overrideSubj,
+            overrideMovieBoxSubject = overrideSubj,
             audioLabelOverride = targetDub?.language ?: activeDubLanguage,
+            castleLanguageOverride = if (isCastleTarget) activeDubSubjectId.ifBlank { activeDubLanguage } else null,
             onStatusUpdate = { statusMsg -> overlayStatusText = statusMsg }
         )
 
@@ -399,16 +430,30 @@ fun MediaPlayerScreen(
             val epCount = anime?.seasons?.firstOrNull { it.season_number == seasonNumber }?.episode_count
                 ?: anime?.episodes
                 ?: 1
-            val playerEpisodes = remember(epCount, thumbUrl, seasonNumber, isMovie) {
+            val metaSubjectId = activeDubSubjectId.ifBlank { resolvedMovieBoxSubject?.subjectId.orEmpty() }
+            var episodeMetaMap by remember(metaSubjectId, seasonNumber, isMovie) {
+                mutableStateOf<Map<Int, com.example.data.moviebox.MovieBoxEpisodeMeta>>(emptyMap())
+            }
+            LaunchedEffect(metaSubjectId, seasonNumber, isMovie, isPlayingOffline, isCastleTarget) {
+                if (!isMovie && !isPlayingOffline && !isCastleTarget && metaSubjectId.isNotBlank() && seasonNumber > 0) {
+                    episodeMetaMap = try {
+                        com.example.data.moviebox.MovieBoxMobileBff.fetchEpisodeMetadata(metaSubjectId, seasonNumber)
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
+                }
+            }
+            val playerEpisodes = remember(epCount, thumbUrl, seasonNumber, isMovie, episodeMetaMap) {
                 if (isMovie) {
                     emptyList()
                 } else {
                     (1..epCount.coerceAtLeast(1)).map { epNum ->
+                        val meta = episodeMetaMap[epNum]
                         PlayerEpisodeItem(
                             episodeNumber = epNum,
-                            title = "Episode : $epNum",
-                            subtitle = "Episode #$seasonNumber.$epNum",
-                            thumbnailUrl = thumbUrl
+                            title = meta?.title?.takeIf { it.isNotBlank() } ?: "Episode : $epNum",
+                            subtitle = meta?.overview?.takeIf { it.isNotBlank() } ?: "Episode #$seasonNumber.$epNum",
+                            thumbnailUrl = meta?.thumbnailUrl?.takeIf { it.startsWith("http") } ?: thumbUrl
                         )
                     }
                 }
@@ -452,6 +497,42 @@ fun MediaPlayerScreen(
                 onDownloadClick = {
                     showInPlayerDownloadSheet = true
                 },
+                onRefreshStream = if (isPlayingOffline) null else {
+                    {
+                        val targetDub = availableDubs.firstOrNull {
+                            it.subjectId == activeDubSubjectId && activeDubSubjectId.isNotBlank()
+                        }
+                        val overrideSubj = if (targetDub != null && resolvedMovieBoxSubject != null) {
+                            resolvedMovieBoxSubject.copy(
+                                subjectId = targetDub.subjectId,
+                                detailPath = targetDub.detailPath.ifBlank { resolvedMovieBoxSubject.detailPath }
+                            )
+                        } else null
+                        com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
+                            localId = effectiveAnimeId,
+                            anime = anime,
+                            titleFallback = title,
+                            seasonNumber = seasonNumber,
+                            episodeNumber = episodeNumber,
+                            overrideMovieBoxSubject = overrideSubj,
+                            audioLabelOverride = targetDub?.language ?: activeDubLanguage,
+                            castleLanguageOverride = if (isCastleTarget) activeDubSubjectId.ifBlank { activeDubLanguage } else null,
+                            onStatusUpdate = {}
+                        )
+                    }
+                },
+                onLoadBackup1080p = if (!isPlayingOffline && isCastleTarget) {
+                    {
+                        com.example.data.castle.CastleStreamBridge.fetchMovieBoxUpgrade(
+                            primary = activeDirectResult,
+                            anime = anime,
+                            titleFallback = title,
+                            seasonNumber = seasonNumber,
+                            episodeNumber = episodeNumber,
+                            audioLabelOverride = activeDubLanguage
+                        )
+                    }
+                } else null,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -503,8 +584,27 @@ fun MediaPlayerScreen(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.padding(horizontal = 28.dp)
                 ) {
+                    val activeMode = com.example.data.castle.ContentSourceManager.mode.value
+                    val errorTitle = when {
+                        activeMode == com.example.data.castle.ContentSourceMode.CASTLE || isCastleTarget ->
+                            if (activeMode == com.example.data.castle.ContentSourceMode.AUTO) "Stream Busy or Unavailable" else "Unavailable on Castle"
+                        activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX -> "Unavailable on MovieBox"
+                        else -> "Direct Stream Busy or Unavailable"
+                    }
+                    val castleReason = com.example.data.castle.CastleStreamBridge.lastErrorMessage
+                    val errorDesc = when {
+                        activeMode == com.example.data.castle.ContentSourceMode.CASTLE ->
+                            if (!castleReason.isNullOrBlank()) {
+                                "$castleReason (no MovieBox backup in Castle Only mode)."
+                            } else {
+                                "Castle didn't return a playable stream for this title (no MovieBox backup in Castle Only mode)."
+                            }
+                        activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX ->
+                            "MovieBox didn't return a playable stream for this title (no Castle backup in MovieBox Only mode)."
+                        else -> "Direct HD stream couldn't connect right now. Tap Retry to try again."
+                    }
                     Text(
-                        text = "Direct Stream Busy or Unavailable",
+                        text = errorTitle,
                         color = PureWhite,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -513,7 +613,7 @@ fun MediaPlayerScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Direct HD stream couldn't connect right now. Tap Retry to try again.",
+                        text = errorDesc,
                         color = PureWhite.copy(alpha = 0.68f),
                         fontSize = 13.sp,
                         fontFamily = MazzardFontFamily,

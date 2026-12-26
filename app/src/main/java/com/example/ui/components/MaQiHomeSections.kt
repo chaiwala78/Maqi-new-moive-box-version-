@@ -65,12 +65,19 @@ fun HomeHeroTextTabBar(
     selectedCategory: HomeCategoryTab,
     onSelectCategory: (HomeCategoryTab) -> Unit,
     isFloatingOverHero: Boolean = true,
+    isCastleMode: Boolean = false,
     backdropAlpha: Float = if (isFloatingOverHero) 0f else 1f,
     modifier: Modifier = Modifier
 ) {
     val themeColor = LocalThemeColor.current
     val rowState = rememberLazyListState()
-    val tabs = remember { HomeCategoryTab.entries }
+    val tabs = remember(isCastleMode) {
+        if (isCastleMode) {
+            listOf(HomeCategoryTab.ALL, HomeCategoryTab.MOVIES, HomeCategoryTab.SERIES)
+        } else {
+            HomeCategoryTab.entries
+        }
+    }
     val clampedAlpha = backdropAlpha.coerceIn(0f, 1f)
 
     LaunchedEffect(selectedCategory) {
@@ -121,7 +128,7 @@ fun HomeHeroTextTabBar(
                         .testTag("home_category_pill_${tab.name.lowercase()}")
                 ) {
                     Text(
-                        text = tab.label,
+                        text = if (isCastleMode && tab == HomeCategoryTab.ALL) "Home" else tab.label,
                         color = textColor,
                         fontSize = if (isSelected) 15.5.sp else 14.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,

@@ -220,16 +220,24 @@ object MovieBoxClient {
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val now = System.currentTimeMillis()
+            val merged = mutableMapOf<String, Cookie>()
             val hostKey = rootDomain(url.host)
-            return cookieStore[hostKey]
-                ?.values
-                ?.filter { it.expiresAt >= now }
-                ?.toList()
-                .orEmpty()
+            cookieStore[hostKey]?.values?.filter { it.expiresAt >= now }?.forEach {
+                merged[it.name] = it
+            }
+            if (merged.isEmpty()) {
+                cookieStore.values.forEach { map ->
+                    map.values.filter { it.expiresAt >= now }.forEach { merged.putIfAbsent(it.name, it) }
+                }
+            }
+            return merged.values.toList()
         }
     }
 
+    @Volatile private var isHttpClientInitialized = false
+
     private val httpClient: OkHttpClient by lazy {
+        isHttpClientInitialized = true
         OkHttpClient.Builder()
             .dns(ResilientDns)
             .cookieJar(cookieJar)
@@ -245,6 +253,21 @@ object MovieBoxClient {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    fun clearHttpCache() {
+        try {
+            if (isHttpClientInitialized) {
+                httpClient.cache?.evictAll()
+            } else {
+                appCacheDir?.let { dir ->
+                    val cacheDir = File(dir, "moviebox_http_cache")
+                    if (cacheDir.exists()) cacheDir.deleteRecursively()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed clearing MovieBox HTTP cache: ${t.message}")
+        }
     }
 
     // Dedicated fast client for Search & Session Bootstrap so ISP-blocked mirrors fail fast
@@ -1701,7 +1724,7 @@ object MovieBoxClient {
 
         fun needsBetterStreams(): Boolean {
             return streams.isEmpty() ||
-                streams.none { it.resolutionInt >= 720 } ||
+                streams.none { it.resolutionInt >= 1080 } ||
                 isAllShortMovie(streams)
         }
 

@@ -110,6 +110,11 @@ fun AnimeScreen(
     onScrollChanged: (Int) -> Unit = {},
     onSearchShortcut: () -> Unit = {},
     onSearchShortcutWithQuery: (String) -> Unit = {},
+    contentSourceMode: com.example.data.castle.ContentSourceMode = com.example.data.castle.ContentSourceMode.AUTO,
+    onContentSourceModeSelect: (com.example.data.castle.ContentSourceMode) -> Unit = {},
+    castleScheduleTitle: String = "Anime Updated Schedule",
+    castleScheduleDays: List<com.example.data.castle.CastleCatalogBridge.CastleScheduleDay> = emptyList(),
+    castleScheduleInsertAfterTitle: String = "",
     scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -233,14 +238,56 @@ fun AnimeScreen(
         LocalPosterPeekCallback provides { anime -> peekedAnime = anime }
     ) {
         if (selectedFilter == AnimeFilterTab.ALL && isLoading && trendingList.isEmpty()) {
-            AnimeScreenSkeleton(modifier = modifier)
+            Column(modifier = modifier.fillMaxSize().background(com.example.ui.theme.MaQiDesign.Background)) {
+                PersistentSearchBar(
+                    query = "",
+                    onQueryChange = { q -> onSearchShortcutWithQuery(q) },
+                    isLoading = false,
+                    onClearQuery = {},
+                    showLogo = true,
+                    currentRoute = "anime",
+                    onSearch = onSearchShortcut,
+                    onSearchBarClick = onSearchShortcut,
+                    onShuffleClick = pickRandomFromJsonCatalog
+                )
+                com.example.ui.components.ContentSourceQuickBar(
+                    currentMode = contentSourceMode,
+                    onSelectMode = onContentSourceModeSelect
+                )
+                AnimeScreenSkeleton(modifier = Modifier.weight(1f))
+            }
         } else if (selectedFilter == AnimeFilterTab.ALL && !isLoading && trendingList.isEmpty() && animeCategories.values.all { it.isEmpty() }) {
-            GlobalErrorView(
-                title = "Couldn't Load Anime Catalog",
-                message = errorMessage ?: "Unable to fetch anime list. Check your internet connection and try again.",
-                onRetry = onRetry,
-                modifier = modifier
-            )
+            Column(modifier = modifier.fillMaxSize().background(com.example.ui.theme.MaQiDesign.Background)) {
+                PersistentSearchBar(
+                    query = "",
+                    onQueryChange = { q -> onSearchShortcutWithQuery(q) },
+                    isLoading = false,
+                    onClearQuery = {},
+                    showLogo = true,
+                    currentRoute = "anime",
+                    onSearch = onSearchShortcut,
+                    onSearchBarClick = onSearchShortcut,
+                    onShuffleClick = pickRandomFromJsonCatalog
+                )
+                com.example.ui.components.ContentSourceQuickBar(
+                    currentMode = contentSourceMode,
+                    onSelectMode = onContentSourceModeSelect
+                )
+                GlobalErrorView(
+                    title = "Couldn't Load Anime Catalog",
+                    message = errorMessage ?: "Unable to fetch anime list. Check your internet connection and try again.",
+                    onRetry = onRetry,
+                    secondaryActionLabel = "Switch Source",
+                    onSecondaryAction = {
+                        val next = when (contentSourceMode) {
+                            com.example.data.castle.ContentSourceMode.CASTLE -> com.example.data.castle.ContentSourceMode.AUTO
+                            else -> com.example.data.castle.ContentSourceMode.CASTLE
+                        }
+                        onContentSourceModeSelect(next)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         } else {
             Column(
                 modifier = modifier
@@ -257,6 +304,10 @@ fun AnimeScreen(
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut,
                     onShuffleClick = pickRandomFromJsonCatalog
+                )
+                com.example.ui.components.ContentSourceQuickBar(
+                    currentMode = contentSourceMode,
+                    onSelectMode = onContentSourceModeSelect
                 )
 
                 val pullRefreshState = rememberPullToRefreshState()
@@ -282,7 +333,8 @@ fun AnimeScreen(
                         )
                     }
                 ) {
-                    val featuredList = remember(animeHeroItems, featuredAnime, trendingList, popularList) {
+                    val isCastleMode = contentSourceMode == com.example.data.castle.ContentSourceMode.CASTLE
+                    val featuredList = remember(animeHeroItems, featuredAnime, trendingList, popularList, isCastleMode) {
                         if (animeHeroItems.isNotEmpty()) {
                             animeHeroItems
                         } else {
@@ -299,6 +351,10 @@ fun AnimeScreen(
 
                     val animeRankingOrder = remember(tabbedAnimeRankings) {
                         tabbedAnimeRankings.keys.toList().take(10)
+                    }
+
+                    val animeCategoryChips = remember {
+                        listOf("All", "Japanese Anime", "Animated Movies", "Donghua", "Hindi Dub", "Action", "Romance", "Fantasy", "Sci-Fi")
                     }
 
                     val visibleChunked = remember(resolvedAnimationList, visibleAnimationCount) {
@@ -579,19 +635,23 @@ fun AnimeScreen(
                             }
                         }
 
-                        val allPopOutAnimeShelves = animeCategories.entries.filter { (shelfTitle, list) ->
-                            list.isNotEmpty() && (
-                                list.any { !it.customCardImage.isNullOrBlank() } ||
-                                    shelfTitle.contains("Anime Classics", ignoreCase = true) ||
-                                    shelfTitle.contains("Classic Anime", ignoreCase = true)
-                                )
+                        val allPopOutAnimeShelves = if (isCastleMode) {
+                            emptyList()
+                        } else {
+                            animeCategories.entries.filter { (shelfTitle, list) ->
+                                list.isNotEmpty() && (
+                                    list.any { !it.customCardImage.isNullOrBlank() } ||
+                                        shelfTitle.contains("Anime Classics", ignoreCase = true) ||
+                                        shelfTitle.contains("Classic Anime", ignoreCase = true)
+                                    )
+                            }
                         }
                         val allPopOutAnimeKeys = allPopOutAnimeShelves.map { it.key }.toSet()
 
                         // ==========================================
-                        // 2. TOP ANIME (Multi-Tab Ranked Shelf)
+                        // 2. TOP ANIME (Multi-Tab Ranked Shelf — MovieBox only)
                         // ==========================================
-                        if (tabbedAnimeRankings.values.any { it.isNotEmpty() }) {
+                        if (!isCastleMode && tabbedAnimeRankings.values.any { it.isNotEmpty() }) {
                             item(key = "anime_tabbed_rankings", contentType = "tabbed_ranked_shelf") {
                                 TabbedRankedShelfSection(
                                     sectionTitle = "Top Anime",
@@ -605,13 +665,13 @@ fun AnimeScreen(
                         }
 
                         // ==========================================
-                        // 3. CATEGORIES QUICK STRIP (Official MovieBox tabId=8 chips only)
+                        // 3. CATEGORIES QUICK STRIP (MovieBox only)
                         // ==========================================
-                        if (animeFilterChips.isNotEmpty()) {
+                        if (!isCastleMode && (animeFilterChips.isNotEmpty() || animeCategoryChips.isNotEmpty())) {
                             item(key = "anime_categories_strip", contentType = "tab_categories") {
                                 TabCategoriesStrip(
                                     tabLabel = "Animation",
-                                    genres = emptyList(),
+                                    genres = if (animeFilterChips.isNotEmpty()) emptyList() else animeCategoryChips,
                                     officialFilterChips = animeFilterChips,
                                     onGenreClick = { picked ->
                                         onSeeAllClick(picked, emptyList())
@@ -628,9 +688,29 @@ fun AnimeScreen(
                         val normalAnimeShelves = animeCategories.entries.filter {
                             it.value.isNotEmpty() && it.key !in allPopOutAnimeKeys
                         }
-                        val activeAnimeCollections = animeCollectionShelves.filter { it.items.isNotEmpty() }
+                        val activeAnimeCollections = if (isCastleMode) {
+                            emptyList()
+                        } else {
+                            animeCollectionShelves.filter { it.items.isNotEmpty() }
+                        }
                         var popOutAnimeIdx = 0
                         var colAnimeIdx = 0
+                        var castleScheduleRendered = false
+
+                        val shouldShowCastleSchedule = isCastleMode && castleScheduleDays.isNotEmpty()
+                        if (shouldShowCastleSchedule && (castleScheduleInsertAfterTitle.isBlank() || normalAnimeShelves.isEmpty())) {
+                            castleScheduleRendered = true
+                            item(
+                                key = "castle_anime_schedule_top",
+                                contentType = "castle_anime_schedule"
+                            ) {
+                                CastleAnimeScheduleSection(
+                                    title = castleScheduleTitle,
+                                    scheduleDays = castleScheduleDays,
+                                    onAnimeClick = onAnimeClick
+                                )
+                            }
+                        }
 
                         normalAnimeShelves.forEachIndexed { idx, (shelfTitle, list) ->
                             item(
@@ -643,6 +723,23 @@ fun AnimeScreen(
                                     onAnimeClick = onAnimeClick,
                                     onSeeAllClick = onSeeAllClick
                                 )
+                            }
+
+                            if (shouldShowCastleSchedule && !castleScheduleRendered &&
+                                (shelfTitle.equals(castleScheduleInsertAfterTitle, ignoreCase = true) ||
+                                    (castleScheduleInsertAfterTitle.isNotBlank() && idx == 1))
+                            ) {
+                                castleScheduleRendered = true
+                                item(
+                                    key = "castle_anime_schedule",
+                                    contentType = "castle_anime_schedule"
+                                ) {
+                                    CastleAnimeScheduleSection(
+                                        title = castleScheduleTitle,
+                                        scheduleDays = castleScheduleDays,
+                                        onAnimeClick = onAnimeClick
+                                    )
+                                }
                             }
 
                             val remNormal = normalAnimeShelves.size - 1 - idx
@@ -856,7 +953,7 @@ private fun AnimeFilterPillBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .background(PureBlack)
+            .background(com.example.ui.theme.MaQiDesign.Background)
             .testTag("anime_filter_pill_bar")
     ) {
         items(tabs, key = { it.name }) { tab ->

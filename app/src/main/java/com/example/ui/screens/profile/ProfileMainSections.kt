@@ -53,6 +53,10 @@ import com.example.ui.theme.AppHapticFeedback
 import com.example.ui.theme.MaQiDesign
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.hapticClickable
+import com.example.data.local.AppCacheManager
+import com.example.data.castle.ContentSourceManager
+import com.example.data.castle.ContentSourceMode
+import kotlinx.coroutines.launch
 
 private val SurfaceColor = MaQiDesign.Card
 private val CardBorderColor = MaQiDesign.Border
@@ -143,7 +147,7 @@ fun ProfileAccountHeaderCard(
             colors = if (profileGradientColors.size >= 2) profileGradientColors else listOf(profileGradientColors.first(), profileGradientColors.first().copy(alpha = 0.5f))
         )
         val profileTitleColor = if (isWhiteTheme) Color(0xFF09090B) else Color.White
-        val profileSubtitleColor = if (isWhiteTheme) Color(0xFF27272A) else Color.White.copy(alpha = 0.85f)
+        val profileSubtitleColor = if (isWhiteTheme) Color(0xFF334155) else Color.White.copy(alpha = 0.85f)
         val profileIconTint = if (isWhiteTheme) Color(0xFF09090B) else Color.White
         val cameraIconTint = if (isWhiteTheme) Color(0xFF09090B) else currentThemeColor
         val cameraBgColor = if (isWhiteTheme) Color(0xFFF1F5F9) else Color.White
@@ -431,7 +435,7 @@ fun ProfileContinueWatchingSection(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaQiDesign.Card),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF16171A)),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
         ) {
             Row(
@@ -639,7 +643,6 @@ fun ProfileSettingsGroup(
                     "$watchlistCount ${if (watchlistCount == 1) "title" else "titles"} saved"
                 else -> "Save movies, series & anime to watch later"
             }
-
             ProfileRowWithIconAndText(
                 title = stringResource(R.string.my_watchlist),
                 subtitle = watchlistSubtitle,
@@ -669,6 +672,268 @@ fun ProfileSettingsGroup(
                     }
                 } else null
             )
+
+            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
+
+            ProfileRowWithIconAndText(
+                title = "Offline Downloads",
+                subtitle = "Manage downloaded anime episodes",
+                icon = Icons.Default.FileDownload,
+                onClick = {
+                    triggerHaptic()
+                    onOpenSubScreen("DOWNLOADS")
+                }
+            )
+
+            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
+
+            var selectedStorageKey by remember {
+                mutableStateOf(com.example.data.downloader.DownloadStorage.getSelectedLocationKey(context))
+            }
+            var showDownloadLocationDialog by remember { mutableStateOf(false) }
+            val currentStorageOption = remember(context, selectedStorageKey) {
+                com.example.data.downloader.DownloadStorage.getSelectedOption(context)
+            }
+
+            ProfileRowWithIconAndText(
+                title = "Download Location",
+                subtitle = "${currentStorageOption.label} • ${com.example.data.downloader.DownloadStorage.formatFreeGb(currentStorageOption.availableBytes)}",
+                icon = Icons.Default.Dns,
+                onClick = {
+                    triggerHaptic()
+                    showDownloadLocationDialog = true
+                }
+            )
+
+            if (showDownloadLocationDialog) {
+                com.example.ui.components.DownloadStorageLocationDialog(
+                    selectedKey = selectedStorageKey,
+                    onSelect = { option ->
+                        com.example.data.downloader.DownloadStorage.setSelectedLocationKey(context, option.key)
+                        selectedStorageKey = option.key
+                        showDownloadLocationDialog = false
+                    },
+                    onDismiss = { showDownloadLocationDialog = false }
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
+
+            val cacheScope = rememberCoroutineScope()
+            var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+            var isCacheSizeLoaded by remember { mutableStateOf(false) }
+            var isClearingCache by remember { mutableStateOf(false) }
+            var showClearCacheDialog by remember { mutableStateOf(false) }
+
+            LaunchedEffect(Unit) {
+                cacheSizeBytes = AppCacheManager.getTempCacheSizeBytes(context)
+                isCacheSizeLoaded = true
+            }
+
+            val formattedCacheSize = remember(cacheSizeBytes) {
+                AppCacheManager.formatSize(cacheSizeBytes)
+            }
+            val cacheSubtitle = when {
+                isClearingCache -> stringResource(R.string.clear_cache_clearing)
+                !isCacheSizeLoaded -> stringResource(R.string.subtitle_clear_cache_desc)
+                else -> stringResource(R.string.subtitle_clear_cache_size, formattedCacheSize)
+            }
+
+            ProfileRowWithIconAndText(
+                title = stringResource(R.string.title_clear_cache),
+                subtitle = cacheSubtitle,
+                icon = Icons.Default.DeleteSweep,
+                showChevron = false,
+                modifier = Modifier.testTag("clear_cache_row"),
+                rightContent = if (isClearingCache) {
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFFA1A2AA)
+                        )
+                    }
+                } else {
+                    {
+                        Text(
+                            text = if (isCacheSizeLoaded) formattedCacheSize else "",
+                            color = Color(0xFF8E8E93),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
+                },
+                onClick = {
+                    if (!isClearingCache) {
+                        triggerHaptic()
+                        showClearCacheDialog = true
+                    }
+                }
+            )
+
+            if (showClearCacheDialog) {
+                AlertDialog(
+                    onDismissRequest = { showClearCacheDialog = false },
+                    containerColor = SurfaceColor,
+                    titleContentColor = Color.White,
+                    textContentColor = Color(0xFFA1A2AA),
+                    title = {
+                        Text(
+                            text = stringResource(R.string.clear_cache_confirm_title),
+                            fontFamily = MazzardFontFamily,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.clear_cache_confirm_body, formattedCacheSize),
+                            fontFamily = MazzardFontFamily,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showClearCacheDialog = false
+                                isClearingCache = true
+                                cacheScope.launch {
+                                    val freedBytes = AppCacheManager.clearTempCaches(context)
+                                    cacheSizeBytes = AppCacheManager.getTempCacheSizeBytes(context)
+                                    isClearingCache = false
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.clear_cache_done,
+                                            AppCacheManager.formatSize(freedBytes)
+                                        ),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("confirm_clear_cache_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.btn_clear),
+                                color = Color(0xFFEF4444),
+                                fontFamily = MazzardFontFamily,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showClearCacheDialog = false }) {
+                            Text(
+                                text = stringResource(R.string.btn_cancel),
+                                color = Color(0xFFA1A2AA),
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
+
+            val activeContentSource by ContentSourceManager.mode.collectAsState()
+            var showContentSourceDialog by remember { mutableStateOf(false) }
+
+            ProfileRowWithIconAndText(
+                title = stringResource(R.string.title_content_source),
+                subtitle = activeContentSource.label,
+                icon = Icons.Default.Dns,
+                modifier = Modifier.testTag("content_source_row"),
+                onClick = {
+                    triggerHaptic()
+                    showContentSourceDialog = true
+                }
+            )
+
+            if (showContentSourceDialog) {
+                AlertDialog(
+                    onDismissRequest = { showContentSourceDialog = false },
+                    containerColor = SurfaceColor,
+                    titleContentColor = Color.White,
+                    textContentColor = Color(0xFFA1A2AA),
+                    title = {
+                        Text(
+                            text = stringResource(R.string.title_content_source),
+                            fontFamily = MazzardFontFamily,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ContentSourceMode.entries.forEach { modeOption ->
+                                val isSelected = modeOption == activeContentSource
+                                Surface(
+                                    onClick = {
+                                        triggerHaptic()
+                                        ContentSourceManager.setMode(context, modeOption)
+                                        showContentSourceDialog = false
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.content_source_switched, modeOption.label),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) Color(0xFF27272A) else Color.Transparent,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("content_source_option_${modeOption.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = modeOption.label,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = modeOption.shortDescription,
+                                                color = Color(0xFFA1A2AA),
+                                                fontSize = 12.sp,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showContentSourceDialog = false }) {
+                            Text(
+                                text = stringResource(R.string.btn_cancel),
+                                color = Color(0xFFA1A2AA),
+                                fontFamily = MazzardFontFamily
+                            )
+                        }
+                    }
+                )
+            }
 
             HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
 
@@ -871,7 +1136,7 @@ fun ProfileSettingsGroup(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaQiDesign.Card),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF16171A)),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
     ) {
         ProfileRowWithIconAndText(

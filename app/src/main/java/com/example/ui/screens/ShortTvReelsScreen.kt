@@ -353,7 +353,9 @@ fun ShortTvReelsScreen(
         exoPlayer.pause()
 
         // 1. Ensure detail (for exact maxEpisodes count)
-        if (!detailCache.containsKey(activeAnime.id)) {
+        if (!com.example.data.castle.CastleCatalogBridge.isCastleId(activeAnime.id) &&
+            !detailCache.containsKey(activeAnime.id)
+        ) {
             launch {
                 val subj = MovieBoxCatalogBridge.resolve(activeAnime.id) ?: MovieBoxSubject(
                     subjectId = activeAnime.rawId.orEmpty(),
@@ -375,9 +377,10 @@ fun ShortTvReelsScreen(
         var resolved = streamCache[key]
         if (resolved == null) {
             resolved = withContext(Dispatchers.IO) {
-                MovieBoxStreamBridge.resolveToExtractResult(
+                com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
                     localId = activeAnime.id,
                     anime = activeAnime,
+                    titleFallback = activeAnime.displayTitle,
                     seasonNumber = 1,
                     episodeNumber = activeEp
                 )
@@ -418,9 +421,10 @@ fun ShortTvReelsScreen(
             val nextKey = nextItem.id to nextEp
             if (!streamCache.containsKey(nextKey)) {
                 launch(Dispatchers.IO) {
-                    val pre = MovieBoxStreamBridge.resolveToExtractResult(
+                    val pre = com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
                         localId = nextItem.id,
                         anime = nextItem,
+                        titleFallback = nextItem.displayTitle,
                         seasonNumber = 1,
                         episodeNumber = nextEp
                     )

@@ -185,6 +185,15 @@ fun DownloadOptionsBottomSheet(
                 } ?: false
                 val result: ExtractResult? = if (retryNonce == 0 && isUsingInitialDub && preExtractedResult != null && preHasDownloadable) {
                     preExtractedResult
+                } else if (com.example.data.castle.CastleCatalogBridge.isCastleId(animeId)) {
+                    com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
+                        localId = animeId,
+                        titleFallback = animeTitle,
+                        seasonNumber = effectiveSeason,
+                        episodeNumber = effectiveEpisode,
+                        castleLanguageOverride = targetDub?.subjectId?.takeIf { it.isNotBlank() } ?: targetDub?.language,
+                        audioLabelOverride = targetDub?.language
+                    )
                 } else {
                     MovieBoxStreamBridge.resolveToExtractResult(
                         localId = animeId,

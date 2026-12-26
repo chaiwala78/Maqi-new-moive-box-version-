@@ -62,6 +62,7 @@ data class Anime(
         get() {
             if (tmdbId != null && tmdbId > 0) return tmdbId
             if (com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id)) return id
+            if (com.example.data.castle.CastleCatalogBridge.isCastleId(id)) return id
             return if (id >= 10_000_000) id - 10_000_000 else id
         }
 
@@ -76,6 +77,12 @@ data class Anime(
 
     val isMovie: Boolean
         get() = when {
+            com.example.data.castle.CastleCatalogBridge.isCastleId(id) -> {
+                val resolved = com.example.data.castle.CastleCatalogBridge.resolve(id)
+                resolved?.let { !it.isTvShow }
+                    ?: status.equals("movie", ignoreCase = true)
+                    || type.equals("movie", ignoreCase = true)
+            }
             com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(id) -> {
                 val resolved = com.example.data.moviebox.MovieBoxCatalogBridge.resolve(id)
                 resolved?.let { !it.isSeries }

@@ -66,6 +66,14 @@ data class MovieBoxSeason(
     val availableEpisodes: List<Int> = emptyList()
 )
 
+data class MovieBoxEpisodeMeta(
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val title: String = "",
+    val thumbnailUrl: String = "",
+    val overview: String = ""
+)
+
 data class MovieBoxDubVariant(
     val subjectId: String,
     val detailPath: String,
@@ -88,7 +96,8 @@ data class MovieBoxDetail(
     val cast: List<MovieBoxCastMember> = emptyList(),
     val crew: List<MovieBoxCastMember> = emptyList(),
     val recommendations: List<MovieBoxSubject> = emptyList(),
-    val rawJsonSnippet: String = ""
+    val rawJsonSnippet: String = "",
+    val episodeMeta: Map<String, MovieBoxEpisodeMeta> = emptyMap()
 )
 
 data class MovieBoxStream(

@@ -37,6 +37,16 @@
     <string name="no_watch_history">No watch history yet</string>
     <string name="clear_history">Clear History</string>
     <string name="resume_watching">Resume</string>
+    <string name="title_clear_cache">Clear Cache</string>
+    <string name="subtitle_clear_cache_desc">Clear temporary image &amp; video cache</string>
+    <string name="subtitle_clear_cache_size">%1$s used · Downloads stay safe</string>
+    <string name="clear_cache_clearing">Clearing cache…</string>
+    <string name="clear_cache_confirm_title">Clear Cache?</string>
+    <string name="clear_cache_confirm_body">This clears %1$s of temporary image and streaming cache. Your offline downloads, watchlist, and history stay safe.</string>
+    <string name="clear_cache_done">Cleared %1$s of cache</string>
+    <string name="btn_clear">Clear</string>
+    <string name="title_content_source">Content Source</string>
+    <string name="content_source_switched">Source set to %1$s</string>
 
     <!-- Appearance & Display Preferences -->
     <string name="appearance_title">Appearance &amp; Themes</string>

@@ -8,11 +8,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import com.example.ui.components.MaQiFastScrollbar
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -123,20 +121,23 @@ fun AnimeDetailsScreen(
     val triggerHaptic = rememberHapticFeedback()
     val sharedPrefs = remember(context) { context.getSharedPreferences("aniflux_profile_prefs", android.content.Context.MODE_PRIVATE) }
     val isMovieBox = com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime?.id ?: 0)
-    val defaultPlayer = if (isMovieBox) "MOVIEBOX_DIRECT" else "DIRECT"
-    val initialSelectedPlayer = remember(anime?.id, isMovieBox) {
-        if (isMovieBox) "MOVIEBOX_DIRECT" else "DIRECT"
+    val isCastle = com.example.data.castle.CastleCatalogBridge.isCastleId(anime?.id ?: 0)
+    val defaultPlayer = when {
+        isCastle -> "CASTLE_DIRECT"
+        isMovieBox -> "MOVIEBOX_DIRECT"
+        else -> "DIRECT"
     }
+    val initialSelectedPlayer = remember(anime?.id, isMovieBox, isCastle) { defaultPlayer }
     var selectedPlayerType by remember(initialSelectedPlayer) { mutableStateOf(initialSelectedPlayer) }
 
-    val availableServers = remember(isMovieBox) {
-        if (isMovieBox) {
+    val availableServers = remember(isMovieBox, isCastle) {
+        if (isMovieBox || isCastle) {
             listOf(
                 DetailsServerItem(
-                    id = "MOVIEBOX_DIRECT",
-                    title = "Direct HD Stream",
-                    badge = "1080p",
-                    description = "Fast ad-free native player with multi-quality & captions"
+                    id = if (isCastle) "CASTLE_DIRECT" else "MOVIEBOX_DIRECT",
+                    title = if (isCastle) "Castle HD Stream" else "Direct HD Stream",
+                    badge = if (isCastle) "BACKUP" else "1080p",
+                    description = "Fast ad-free native player with auto-backup failover"
                 )
             )
         } else {
@@ -370,7 +371,7 @@ fun AnimeDetailsScreen(
                         .height(480.dp)
                         .clipToBounds()
                 ) {
-                    val imageUrl = anime.coverImage.displayImage.takeIf { it.isNotBlank() } ?: anime.bannerImage.orEmpty()
+                    val imageUrl = if (!anime.bannerImage.isNullOrBlank()) anime.bannerImage else anime.coverImage.displayImage
                     AsyncImage(
                         model = imageUrl,
                         contentDescription = anime.displayTitle,
@@ -571,9 +572,50 @@ fun AnimeDetailsScreen(
                     modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
                 )
 
+                // Inline Audio / Dub Switcher Pills (shown when MovieBox title has multiple audio dubs)
+                if (isMovieBox && movieBoxDubs.size > 1 && onSelectDub != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("moviebox_dub_switcher_row")
+                    ) {
+                        items(movieBoxDubs, key = { "${it.subjectId}_${it.language}" }) { dub ->
+                            val isActiveDub = dub.subjectId == anime.rawId
+                            Surface(
+                                onClick = {
+                                    if (!isActiveDub) {
+                                        triggerHaptic()
+                                        onSelectDub(dub)
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = if (isActiveDub) themeColor else Color(0xFF1A1A22),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isActiveDub) themeColor else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier.testTag("dub_pill_${dub.language.lowercase()}")
+                            ) {
+                                Text(
+                                    text = dub.language,
+                                    color = if (isActiveDub) onThemeColor else Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isActiveDub) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = MazzardFontFamily,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 3. Metadata Row: Year • [ TV-MA ] • Duration / Seasons • [IMDb] Score
+                // 3. Metadata Row: Year • [ TV-MA ] • Duration / Seasons • [IMDb] Score • Small [▶ Trailer] Pill
                 val movieDurationText = remember(anime.isMovie, anime.duration) {
                     val totalMins = anime.duration ?: 115
                     val hours = totalMins / 60
@@ -650,6 +692,56 @@ fun AnimeDetailsScreen(
                         tmdbRating = if (isMovieBox && anime.imdbRating != null) null else (anime.tmdbRating ?: anime.averageScore?.takeIf { it > 0 }?.let { it / 10.0 }),
                         malRating = anime.malRating
                     )
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    // Compact "Trailer" Pill -> Plays Direct MP4 Trailer in-app when available, else YouTube
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(28.dp)
+                            .pressScaleEffect(0.94f)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .hapticClickable {
+                                triggerHaptic()
+                                if (!anime.directTrailerUrl.isNullOrBlank()) {
+                                    showDirectTrailerDialog = true
+                                } else {
+                                    val ytUrl = if (!tmdbTrailerKey.isNullOrBlank()) {
+                                        "https://www.youtube.com/watch?v=$tmdbTrailerKey"
+                                    } else {
+                                        val query = android.net.Uri.encode("${anime.displayTitle} ${anime.seasonYear ?: ""} official trailer".trim())
+                                        "https://www.youtube.com/results?search_query=$query"
+                                    }
+                                    try {
+                                        val intent = android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(ytUrl)
+                                        )
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) { }
+                                }
+                            }
+                            .padding(horizontal = 9.dp)
+                            .testTag("trailer_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayCircleOutline,
+                            contentDescription = "Watch Trailer",
+                            tint = themeColor,
+                            modifier = Modifier.size(13.5.dp)
+                        )
+                        Text(
+                            text = "Trailer",
+                            color = PureWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = MazzardFontFamily
+                        )
+                    }
                 }
 
                 if (!directorNames.isNullOrBlank()) {
@@ -686,17 +778,17 @@ fun AnimeDetailsScreen(
                         ?.takeIf { it.isNotBlank() }
                         ?: "Watch ${anime.displayTitle} in full HD with multi-audio and subtitles."
                 }
-                Text(
+                com.example.ui.components.ExpandableText(
                     text = cleanDescription,
-                    color = Color(0xFFD0D0D6),
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    fontFamily = MazzardFontFamily,
+                    collapsedMaxLines = 3,
+                    textColor = Color(0xFFD0D0D6),
+                    toggleColor = themeColor,
+                    fadeColor = PureBlack,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
                 // 5b. Audio Selector Pill + Trailer Pill directly below Synopsis
-                val hasMultiAudio = isMovieBox && movieBoxDubs.size > 1 && onSelectDub != null
+                val hasMultiAudio = (isMovieBox || isCastle) && movieBoxDubs.size > 1 && onSelectDub != null
                 val activeDubLabel = remember(movieBoxDubs, anime.rawId) {
                     movieBoxDubs.firstOrNull { it.subjectId == anime.rawId }?.language
                         ?: movieBoxDubs.firstOrNull()?.language
@@ -749,7 +841,6 @@ fun AnimeDetailsScreen(
                         }
                     }
 
-                    // Trailer Pill -> Plays Direct MP4 Trailer in-app when available, else YouTube
                     Row(
                         modifier = Modifier
                             .height(36.dp)
@@ -773,11 +864,12 @@ fun AnimeDetailsScreen(
                                         "https://www.youtube.com/results?search_query=$query"
                                     }
                                     try {
-                                        val intent = android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse(ytUrl)
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                android.net.Uri.parse(ytUrl)
+                                            )
                                         )
-                                        context.startActivity(intent)
                                     } catch (_: Exception) { }
                                 }
                             }
@@ -922,6 +1014,7 @@ fun AnimeDetailsScreen(
                         modifier = Modifier.padding(vertical = 4.dp)
                     )
                 }
+
 
                 Spacer(modifier = Modifier.height(18.dp))
 
@@ -1270,7 +1363,7 @@ fun AnimeDetailsScreen(
         )
     }
 
-    if (showAudioDubSheet && anime != null && isMovieBox && movieBoxDubs.size > 1 && onSelectDub != null) {
+    if (showAudioDubSheet && anime != null && (isMovieBox || isCastle) && movieBoxDubs.size > 1 && onSelectDub != null) {
         val audioSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAudioDubSheet = false },
@@ -1352,8 +1445,6 @@ fun AnimeDetailsScreen(
     if (showRemoveConfirmDialog && anime != null) {
         AlertDialog(
             onDismissRequest = { showRemoveConfirmDialog = false },
-            containerColor = com.example.ui.theme.MaQiDesign.Surface,
-            shape = com.example.ui.theme.MaQiDesign.DialogShape,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1380,6 +1471,8 @@ fun AnimeDetailsScreen(
                     )
                 }
             },
+            containerColor = com.example.ui.theme.MaQiDesign.Surface,
+            shape = com.example.ui.theme.MaQiDesign.DialogShape,
             textContentColor = LightGreyText,
             text = {
                 Text(

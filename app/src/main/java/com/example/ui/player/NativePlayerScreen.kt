@@ -97,6 +97,7 @@ import com.example.ui.theme.LocalThemeColor
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.PureWhite
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -417,6 +418,8 @@ fun NativePlayerScreen(
     onBackClick: () -> Unit,
     onError: (String) -> Unit = {},
     onDownloadClick: (() -> Unit)? = null,
+    onRefreshStream: (suspend () -> ExtractResult?)? = null,
+    onLoadBackup1080p: (suspend () -> ExtractResult?)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -441,6 +444,19 @@ fun NativePlayerScreen(
     }
     val failedStreamLinkIds = remember(result.url) { androidx.compose.runtime.mutableStateListOf<String>() }
     var hasAppliedInitialSeek by remember(result.url) { mutableStateOf(false) }
+
+    val playerScope = rememberCoroutineScope()
+    var activeStreamUrl by remember(result.url) { mutableStateOf(result.url) }
+    var activeStreamHeaders by remember(result.url) { mutableStateOf(result.headers) }
+    var activeStreamLinks by remember(result.url) { mutableStateOf(result.streamLinks) }
+    var activeSubtitleTracks by remember(result.url) { mutableStateOf(result.subtitleTracks) }
+    var pausedAtMs by remember(result.url) { mutableLongStateOf(0L) }
+    var refreshAttemptCount by remember(result.url) { mutableIntStateOf(0) }
+    var lastRefreshTimeMs by remember(result.url) { mutableLongStateOf(0L) }
+    var isRefreshingStream by remember(result.url) { mutableStateOf(false) }
+    var isLoadingBackup1080p by remember(result.url) { mutableStateOf(false) }
+    val currentRefreshCallback by rememberUpdatedState(onRefreshStream)
+    val currentBackup1080pCallback by rememberUpdatedState(onLoadBackup1080p)
 
     // HTTP DataSource Factory (fast 6s connect / 8s read timeout for rapid stream failover)
     val httpDataSourceFactory = remember(result.url) {
@@ -475,16 +491,12 @@ fun NativePlayerScreen(
         }
     }
 
-    val mediaSourceFactory = remember(httpDataSourceFactory, result.url, offlineDashFactoryPair) {
+    val mediaSourceFactory = remember(httpDataSourceFactory, offlineDashFactoryPair) {
         if (offlineDashFactoryPair != null) {
             offlineDashFactoryPair.first
         } else {
-            val cachedUpstream = MaQiPlayerCache.wrapHttpDataSource(
-                context = context,
-                streamUrl = result.url,
-                upstreamFactory = httpDataSourceFactory
-            )
-            val universalDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, cachedUpstream)
+            val cachedHttpDataSourceFactory = MaQiVideoCache.buildDataSourceFactory(context, httpDataSourceFactory)
+            val universalDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, cachedHttpDataSourceFactory)
             DefaultMediaSourceFactory(context)
                 .setDataSourceFactory(universalDataSourceFactory)
         }
@@ -493,7 +505,7 @@ fun NativePlayerScreen(
     val onThemeColor = LocalOnThemeColor.current
     var hasAutoSelectedHindi by remember(result.url) { mutableStateOf(false) }
 
-    val trackSelector = remember(result.url) {
+    val trackSelector = remember {
         DefaultTrackSelector(context).apply {
             setParameters(
                 buildUponParameters()
@@ -564,7 +576,7 @@ fun NativePlayerScreen(
     val audioBoostRef = remember { java.util.concurrent.atomic.AtomicInteger(audioBoostPercent) }
     audioBoostRef.set(audioBoostPercent)
 
-    val audioEnhanceProcessor = remember(result.url) {
+    val audioEnhanceProcessor = remember {
         MaQiAudioEnhanceProcessor(
             boostPercentProvider = { audioBoostRef.get() }
         )
@@ -877,11 +889,89 @@ fun NativePlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isLocalFile = activeStreamUrl.startsWith("file://", ignoreCase = true) ||
+                    activeStreamUrl.startsWith("content://", ignoreCase = true)
+                val httpStatusCode = run {
+                    var cause: Throwable? = error.cause
+                    var code: Int? = null
+                    while (cause != null) {
+                        if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                            code = cause.responseCode
+                            break
+                        }
+                        cause = cause.cause
+                    }
+                    code
+                }
+                val isAuthExpiredError = httpStatusCode in listOf(401, 403, 410) ||
+                    error.message?.let { m ->
+                        val lower = m.lowercase()
+                        lower.contains("403") || lower.contains("401") || lower.contains("410") ||
+                            lower.contains("expired") || lower.contains("forbidden")
+                    } == true
+                val nowMs = System.currentTimeMillis()
+                val canAutoRefresh = !isLocalFile &&
+                    currentRefreshCallback != null &&
+                    !isRefreshingStream &&
+                    refreshAttemptCount < 2 &&
+                    (nowMs - lastRefreshTimeMs >= 10_000L)
+
+                fun tryRefreshAndResume(resumePos: Long, onGiveUp: () -> Unit) {
+                    val refresher = currentRefreshCallback ?: run { onGiveUp(); return }
+                    isRefreshingStream = true
+                    refreshAttemptCount += 1
+                    lastRefreshTimeMs = System.currentTimeMillis()
+                    errorMessage = null
+                    isBuffering = true
+                    playerScope.launch {
+                        val fresh = try {
+                            refresher()
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            isRefreshingStream = false
+                        }
+                        if (fresh != null && fresh.url.isNotBlank()) {
+                            activeStreamUrl = fresh.url
+                            activeStreamHeaders = fresh.headers
+                            activeStreamLinks = fresh.streamLinks
+                            activeSubtitleTracks = fresh.subtitleTracks
+                            failedStreamLinkIds.clear()
+                            selectedStreamLinkId = fresh.streamLinks.firstOrNull { it.url == fresh.url }?.id
+                                ?: fresh.streamLinks.firstOrNull()?.id
+                            if (fresh.headers.isNotEmpty()) {
+                                httpDataSourceFactory.setDefaultRequestProperties(fresh.headers)
+                            }
+                            val freshType = fresh.streamLinks.firstOrNull { it.url == fresh.url }?.type
+                            exoPlayer.setMediaItem(
+                                buildConfiguredMediaItem(fresh.url, fresh.subtitleTracks, freshType),
+                                resumePos
+                            )
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
+                        } else {
+                            onGiveUp()
+                        }
+                    }
+                }
+
+                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                // Signed URLs/cookies expire together across sibling links -> refresh immediately on 401/403/410
+                if (isAuthExpiredError && canAutoRefresh) {
+                    tryRefreshAndResume(resumePos) {
+                        val msg = error.message ?: "Stream link expired. Please retry."
+                        errorMessage = msg
+                        isBuffering = false
+                        onError(msg)
+                    }
+                    return
+                }
+
                 val currentId = selectedStreamLinkId
                 if (currentId != null && !failedStreamLinkIds.contains(currentId)) {
                     failedStreamLinkIds.add(currentId)
                 }
-                val nextDirectLink = result.streamLinks.firstOrNull { candidate ->
+                val nextDirectLink = activeStreamLinks.firstOrNull { candidate ->
                     candidate.url.isNotBlank() &&
                         candidate.id != currentId &&
                         !failedStreamLinkIds.contains(candidate.id)
@@ -889,14 +979,31 @@ fun NativePlayerScreen(
                 if (nextDirectLink != null) {
                     selectedStreamLinkId = nextDirectLink.id
                     errorMessage = null
-                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    activeStreamUrl = nextDirectLink.url
+                    activeStreamHeaders = nextDirectLink.headers.ifEmpty { activeStreamHeaders }
                     if (nextDirectLink.headers.isNotEmpty()) {
                         httpDataSourceFactory.setDefaultRequestProperties(nextDirectLink.headers)
                     }
-                    val subs = if (nextDirectLink.subtitles.isNotEmpty()) nextDirectLink.subtitles else result.subtitleTracks
+                    val subs = if (nextDirectLink.subtitles.isNotEmpty()) nextDirectLink.subtitles else activeSubtitleTracks
                     exoPlayer.setMediaItem(buildConfiguredMediaItem(nextDirectLink.url, subs, nextDirectLink.type), resumePos)
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
+                } else if (canAutoRefresh) {
+                    tryRefreshAndResume(resumePos) {
+                        val msg = error.message ?: "Failed to stream media"
+                        errorMessage = msg
+                        isBuffering = false
+                        com.example.data.ops.AppOpsManager.logPlaybackError(
+                            title = title,
+                            category = "playback",
+                            mediaType = if (isMovie) "movie" else "tv",
+                            episodeInfo = subtitle,
+                            serverName = selectedExternalServer.ifBlank { result.sourceName },
+                            errorCode = error.errorCodeName,
+                            message = msg
+                        )
+                        onError(msg)
+                    }
                 } else {
                     val msg = error.message ?: "Failed to stream media"
                     errorMessage = msg
@@ -934,6 +1041,7 @@ fun NativePlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    pausedAtMs = System.currentTimeMillis()
                     val inPip = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true) ||
                         com.example.util.PipManager.isInPipMode.value
                     if (!inPip) {
@@ -944,6 +1052,7 @@ fun NativePlayerScreen(
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    if (pausedAtMs == 0L) pausedAtMs = System.currentTimeMillis()
                     if (exoPlayer.playWhenReady && errorMessage == null && exoPlayer.playbackState != Player.STATE_ENDED) {
                         resumeAfterLifecycle = true
                     }
@@ -954,7 +1063,55 @@ fun NativePlayerScreen(
                         errorMessage == null &&
                         exoPlayer.playbackState != Player.STATE_ENDED
                     resumeAfterLifecycle = false
-                    if (shouldResume) {
+                    val nowMs = System.currentTimeMillis()
+                    val pausedDurationMs = if (pausedAtMs > 0L) nowMs - pausedAtMs else 0L
+                    pausedAtMs = 0L
+                    val isLocalFile = activeStreamUrl.startsWith("file://", ignoreCase = true) ||
+                        activeStreamUrl.startsWith("content://", ignoreCase = true)
+                    val expiringSoon = !isLocalFile &&
+                        com.example.data.moviebox.StreamUrlExpiry.isExpiringSoon(
+                            url = activeStreamUrl,
+                            headers = activeStreamHeaders,
+                            bufferSeconds = 180L
+                        )
+                    val longPause = !isLocalFile && pausedDurationMs >= 10L * 60L * 1000L
+                    val refresher = currentRefreshCallback
+                    if ((expiringSoon || longPause) && refresher != null && !isRefreshingStream && (nowMs - lastRefreshTimeMs >= 15_000L)) {
+                        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        isRefreshingStream = true
+                        lastRefreshTimeMs = nowMs
+                        isBuffering = true
+                        playerScope.launch {
+                            val fresh = try {
+                                refresher()
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                isRefreshingStream = false
+                            }
+                            if (fresh != null && fresh.url.isNotBlank()) {
+                                activeStreamUrl = fresh.url
+                                activeStreamHeaders = fresh.headers
+                                activeStreamLinks = fresh.streamLinks
+                                activeSubtitleTracks = fresh.subtitleTracks
+                                failedStreamLinkIds.clear()
+                                selectedStreamLinkId = fresh.streamLinks.firstOrNull { it.url == fresh.url }?.id
+                                    ?: fresh.streamLinks.firstOrNull()?.id
+                                if (fresh.headers.isNotEmpty()) {
+                                    httpDataSourceFactory.setDefaultRequestProperties(fresh.headers)
+                                }
+                                val freshType = fresh.streamLinks.firstOrNull { it.url == fresh.url }?.type
+                                exoPlayer.setMediaItem(
+                                    buildConfiguredMediaItem(fresh.url, fresh.subtitleTracks, freshType),
+                                    resumePos
+                                )
+                                exoPlayer.prepare()
+                                exoPlayer.playWhenReady = shouldResume
+                            } else if (shouldResume) {
+                                exoPlayer.play()
+                            }
+                        }
+                    } else if (shouldResume) {
                         exoPlayer.play()
                     }
                 }
@@ -2460,20 +2617,27 @@ fun NativePlayerScreen(
 
                 when (activeTab) {
                     SettingsSubPage.SERVERS -> {
-                        val serverLinks = remember(result.streamLinks) {
-                            result.streamLinks.ifEmpty {
+                        val serverLinks = remember(activeStreamLinks, activeStreamUrl, activeStreamHeaders, activeSubtitleTracks) {
+                            activeStreamLinks.ifEmpty {
                                 listOf(
                                     com.example.data.extractor.ExtractedStreamLink(
                                         id = "default_0",
                                         name = result.sourceName?.takeIf { it.isNotBlank() } ?: "Direct HD Stream",
-                                        quality = "1080p",
-                                        url = result.url,
-                                        type = if (result.url.contains(".mp4", ignoreCase = true)) "mp4" else "hls",
+                                        quality = "720p",
+                                        url = activeStreamUrl,
+                                        type = if (activeStreamUrl.contains(".mp4", ignoreCase = true)) "mp4" else "hls",
                                         audio = "Original",
-                                        headers = result.headers,
-                                        subtitles = result.subtitleTracks
+                                        headers = activeStreamHeaders,
+                                        subtitles = activeSubtitleTracks
                                     )
                                 )
+                            }
+                        }
+                        val hasFullHd = remember(serverLinks) {
+                            serverLinks.any {
+                                it.quality.contains("1080") ||
+                                    it.quality.contains("2160") ||
+                                    it.quality.contains("4k", ignoreCase = true)
                             }
                         }
 
@@ -2502,7 +2666,7 @@ fun NativePlayerScreen(
                             } else {
                                 items(serverLinks) { link ->
                                     val isSelected = selectedStreamLinkId == link.id ||
-                                        (selectedStreamLinkId.isNullOrBlank() && link.url == result.url)
+                                        (selectedStreamLinkId.isNullOrBlank() && link.url == activeStreamUrl)
                                     val hasFailed = failedStreamLinkIds.contains(link.id)
                                     val displayLabel = buildString {
                                         if (hasFailed) append("⚠️ ") else if (isSelected) append("⚡ ")
@@ -2514,11 +2678,14 @@ fun NativePlayerScreen(
                                         onClick = {
                                             selectedStreamLinkId = link.id
                                             failedStreamLinkIds.remove(link.id)
-                                            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                            activeStreamUrl = link.url
                                             if (link.headers.isNotEmpty()) {
+                                                activeStreamHeaders = link.headers
                                                 httpDataSourceFactory.setDefaultRequestProperties(link.headers)
                                             }
-                                            val subs = if (link.subtitles.isNotEmpty()) link.subtitles else result.subtitleTracks
+                                            val subs = if (link.subtitles.isNotEmpty()) link.subtitles else activeSubtitleTracks
+                                            activeSubtitleTracks = subs
+                                            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
                                             exoPlayer.setMediaItem(buildConfiguredMediaItem(link.url, subs, link.type), resumePos)
                                             exoPlayer.prepare()
                                             exoPlayer.playWhenReady = true
@@ -2528,17 +2695,93 @@ fun NativePlayerScreen(
                                     )
                                 }
                             }
+
+                            if (currentBackup1080pCallback != null && !hasFullHd) {
+                                item(key = "load_backup_1080p_action") {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(themeColor.copy(alpha = 0.16f))
+                                            .testTag("load_moviebox_1080p_button")
+                                            .clickable(enabled = !isLoadingBackup1080p) {
+                                                val loader = currentBackup1080pCallback ?: return@clickable
+                                                isLoadingBackup1080p = true
+                                                playerScope.launch {
+                                                    try {
+                                                        val upgraded = loader()
+                                                        if (upgraded != null && upgraded.url.isNotBlank()) {
+                                                            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                                            activeStreamLinks = upgraded.streamLinks
+                                                            activeStreamUrl = upgraded.url
+                                                            activeStreamHeaders = upgraded.headers
+                                                            activeSubtitleTracks = upgraded.subtitleTracks
+                                                            selectedStreamLinkId = upgraded.streamLinks.firstOrNull { it.url == upgraded.url }?.id
+                                                                ?: upgraded.streamLinks.firstOrNull()?.id
+                                                            failedStreamLinkIds.clear()
+                                                            if (upgraded.headers.isNotEmpty()) {
+                                                                httpDataSourceFactory.setDefaultRequestProperties(upgraded.headers)
+                                                            }
+                                                            val bestType = upgraded.streamLinks.firstOrNull { it.url == upgraded.url }?.type
+                                                            exoPlayer.setMediaItem(
+                                                                buildConfiguredMediaItem(upgraded.url, upgraded.subtitleTracks, bestType),
+                                                                resumePos
+                                                            )
+                                                            exoPlayer.prepare()
+                                                            exoPlayer.playWhenReady = true
+                                                            val bestQuality = upgraded.streamLinks.firstOrNull()?.quality ?: "1080p"
+                                                            Toast.makeText(context, "Loaded $bestQuality via MovieBox", Toast.LENGTH_SHORT).show()
+                                                            showSettingsSheet = false
+                                                        } else {
+                                                            Toast.makeText(context, "No 1080p stream found on MovieBox for this title", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    } catch (_: Exception) {
+                                                        Toast.makeText(context, "Failed to load MovieBox 1080p", Toast.LENGTH_SHORT).show()
+                                                    } finally {
+                                                        isLoadingBackup1080p = false
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (isLoadingBackup1080p) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = themeColor
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.HighQuality,
+                                                contentDescription = null,
+                                                tint = themeColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isLoadingBackup1080p) "Checking MovieBox for 1080p..." else "Load 1080p (MovieBox)",
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     SettingsSubPage.QUALITY -> {
-                        val qualities = remember(availableQualities, result.streamLinks) {
+                        val qualities = remember(availableQualities, activeStreamLinks) {
                             val mapByHeight = linkedMapOf<Int, VideoQualityOption>()
                             mapByHeight[0] = VideoQualityOption("Auto (Recommended)", 0)
                             for (q in availableQualities) {
                                 if (q.height > 0) mapByHeight[q.height] = q
                             }
-                            for (link in result.streamLinks) {
+                            for (link in activeStreamLinks) {
                                 val h = when {
                                     link.quality.contains("2160") || link.quality.contains("4k", ignoreCase = true) -> 2160
                                     link.quality.contains("1080") -> 1080
@@ -2581,18 +2824,21 @@ fun NativePlayerScreen(
                                         }
                                         exoPlayer.trackSelectionParameters = params.build()
 
-                                        // If streamLinks has a dedicated direct stream for this resolution, switch to it seamlessly
-                                        if (q.height > 0 && availableQualities.size <= 2) {
-                                            val matchingLink = result.streamLinks.firstOrNull {
+                                        // If activeStreamLinks has a dedicated stream for this resolution (e.g. Castle 480p/720p/1080p),
+                                        // switch to it seamlessly even if ExoPlayer already reported a single-variant track height.
+                                        if (q.height > 0) {
+                                            val matchingLink = activeStreamLinks.firstOrNull {
                                                 it.quality.contains(q.height.toString()) && !failedStreamLinkIds.contains(it.id)
                                             }
                                             if (matchingLink != null && matchingLink.id != selectedStreamLinkId) {
                                                 selectedStreamLinkId = matchingLink.id
+                                                activeStreamUrl = matchingLink.url
+                                                activeStreamHeaders = matchingLink.headers.ifEmpty { activeStreamHeaders }
                                                 val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
                                                 if (matchingLink.headers.isNotEmpty()) {
                                                     httpDataSourceFactory.setDefaultRequestProperties(matchingLink.headers)
                                                 }
-                                                val subs = if (matchingLink.subtitles.isNotEmpty()) matchingLink.subtitles else result.subtitleTracks
+                                                val subs = if (matchingLink.subtitles.isNotEmpty()) matchingLink.subtitles else activeSubtitleTracks
                                                 exoPlayer.setMediaItem(buildConfiguredMediaItem(matchingLink.url, subs, matchingLink.type), resumePos)
                                                 exoPlayer.prepare()
                                                 exoPlayer.playWhenReady = true
@@ -3087,17 +3333,19 @@ fun NativePlayerScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val resumePos = currentPositionMs.takeIf { it > 0L }
-                                    ?: exoPlayer.currentPosition.coerceAtLeast(0L)
                                 errorMessage = null
                                 isBuffering = true
+                                val resumePos = currentPositionMs.takeIf { it > 0L }
+                                    ?: exoPlayer.currentPosition.coerceAtLeast(0L)
                                 failedStreamLinkIds.clear()
-                                selectedStreamLinkId = result.streamLinks.firstOrNull { it.url == result.url }?.id
-                                    ?: result.streamLinks.firstOrNull()?.id
-                                httpDataSourceFactory.setDefaultRequestProperties(result.headers)
-                                val retryType = result.streamLinks.firstOrNull { it.url == result.url }?.type
+                                selectedStreamLinkId = activeStreamLinks.firstOrNull { it.url == activeStreamUrl }?.id
+                                    ?: activeStreamLinks.firstOrNull()?.id
+                                if (activeStreamHeaders.isNotEmpty()) {
+                                    httpDataSourceFactory.setDefaultRequestProperties(activeStreamHeaders)
+                                }
+                                val retryType = activeStreamLinks.firstOrNull { it.url == activeStreamUrl }?.type
                                 exoPlayer.setMediaItem(
-                                    buildConfiguredMediaItem(result.url, result.subtitleTracks, retryType),
+                                    buildConfiguredMediaItem(activeStreamUrl, activeSubtitleTracks, retryType),
                                     resumePos
                                 )
                                 exoPlayer.prepare()

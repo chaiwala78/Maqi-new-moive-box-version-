@@ -37,6 +37,16 @@
     <string name="no_watch_history">अभी कोई इतिहास नहीं है</string>
     <string name="clear_history">इतिहास साफ़ करें</string>
     <string name="resume_watching">पुनः शुरू करें</string>
+    <string name="title_clear_cache">कैश साफ़ करें</string>
+    <string name="subtitle_clear_cache_desc">अस्थायी इमेज और वीडियो कैश साफ़ करें</string>
+    <string name="subtitle_clear_cache_size">%1$s उपयोग में · डाउनलोड सुरक्षित रहेंगे</string>
+    <string name="clear_cache_clearing">कैश साफ़ हो रहा है…</string>
+    <string name="clear_cache_confirm_title">कैश साफ़ करें?</string>
+    <string name="clear_cache_confirm_body">यह %1$s अस्थायी इमेज और स्ट्रीमिंग कैश को साफ़ करेगा। आपके ऑफ़लाइन डाउनलोड, वॉचलिस्ट और इतिहास सुरक्षित रहेंगे।</string>
+    <string name="clear_cache_done">%1$s कैश साफ़ किया गया</string>
+    <string name="btn_clear">साफ़ करें</string>
+    <string name="title_content_source">कंटेंट सोर्स</string>
+    <string name="content_source_switched">सोर्स बदला गया: %1$s</string>
 
     <!-- Appearance & Display Preferences -->
     <string name="appearance_title">दिखावट और थीम्स</string>

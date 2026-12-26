@@ -286,12 +286,17 @@ object MovieBoxCatalogBridge {
     }
 
     /**
-     * Generates the exact episode list (`1..maxEpisodes`) for a MovieBox TV series season.
+     * Generates the exact episode list (`1..maxEpisodes`) for a MovieBox TV series season,
+     * enriching each item with real title, thumbnail, and synopsis when available.
      */
-    fun buildSeasonEpisodes(detail: MovieBoxDetail, seasonNumber: Int): List<TmdbEpisode> {
+    fun buildSeasonEpisodes(
+        detail: MovieBoxDetail,
+        seasonNumber: Int,
+        episodeMetaOverride: Map<Int, MovieBoxEpisodeMeta> = emptyMap()
+    ): List<TmdbEpisode> {
         val season = detail.seasons.firstOrNull { it.seasonNumber == seasonNumber }
             ?: detail.seasons.firstOrNull()
-        val thumb = detail.subject.backdropUrl.ifBlank { detail.subject.posterUrl }.ifBlank { null }
+        val fallbackThumb = detail.subject.backdropUrl.ifBlank { detail.subject.posterUrl }.ifBlank { null }
         val epNumbers = if (!season?.availableEpisodes.isNullOrEmpty()) {
             season!!.availableEpisodes.take(600)
         } else {
@@ -299,12 +304,16 @@ object MovieBoxCatalogBridge {
             (1..count).toList()
         }
         return epNumbers.map { epNum ->
+            val meta = episodeMetaOverride[epNum] ?: detail.episodeMeta["${seasonNumber}_$epNum"]
+            val realTitle = meta?.title?.takeIf { it.isNotBlank() } ?: "Episode $epNum"
+            val realThumb = meta?.thumbnailUrl?.takeIf { it.startsWith("http") } ?: fallbackThumb
+            val realOverview = meta?.overview?.takeIf { it.isNotBlank() }
             TmdbEpisode(
                 id = (seasonNumber * 1000) + epNum,
-                name = "Episode $epNum",
+                name = realTitle,
                 episode_number = epNum,
-                overview = null,
-                still_path = thumb
+                overview = realOverview,
+                still_path = realThumb
             )
         }
     }

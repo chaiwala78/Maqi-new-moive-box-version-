@@ -878,10 +878,11 @@ object DownloadManager {
                     quality = item.quality,
                     language = item.language
                 )
-                val dir = File(appCtx.filesDir, "downloads/$dirName")
-                if (dir.exists()) {
-                    dir.deleteRecursively()
-                    Log.d(TAG, "Deleted partial directory on cancel: ${dir.absolutePath}")
+                DownloadStorage.getAllExistingDownloadDirs(appCtx, dirName).forEach { dir ->
+                    if (dir.exists()) {
+                        dir.deleteRecursively()
+                        Log.d(TAG, "Deleted partial directory on cancel: ${dir.absolutePath}")
+                    }
                 }
             }
             try {

@@ -278,16 +278,22 @@ fun DownloadsScreen(
         mutableStateOf(sharedPrefs.getBoolean("downloads_auto_delete_watched", false))
     }
 
-    val freeStorageBytes = remember(downloadedList.size, activeList.size) {
-        try {
-            val stat = StatFs(context.filesDir.absolutePath)
-            stat.availableBytes.coerceAtLeast(0L)
-        } catch (_: Exception) {
-            0L
-        }
+    var selectedStorageKey by remember {
+        mutableStateOf(com.example.data.downloader.DownloadStorage.getSelectedLocationKey(context))
     }
-    val freeStorageLabel = remember(freeStorageBytes) {
-        String.format(Locale.US, "%.1f GB available on this device", freeStorageBytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+    var showStorageLocationDialog by remember { mutableStateOf(false) }
+
+    val selectedStorageOption = remember(context, selectedStorageKey, downloadedList.size, activeList.size) {
+        com.example.data.downloader.DownloadStorage.getSelectedOption(context)
+    }
+    val freeStorageBytes = selectedStorageOption.availableBytes
+    val freeStorageLabel = remember(freeStorageBytes, selectedStorageOption.label) {
+        String.format(
+            Locale.US,
+            "%.1f GB free • %s",
+            freeStorageBytes.toDouble() / (1024.0 * 1024.0 * 1024.0),
+            selectedStorageOption.label
+        )
     }
 
     val totalSavedBytes = remember(downloadedList) {
@@ -384,10 +390,14 @@ fun DownloadsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = freeStorageLabel,
-                                    color = LightGreyText.copy(alpha = 0.72f),
+                                    text = "$freeStorageLabel  •  Change",
+                                    color = LightGreyText.copy(alpha = 0.78f),
                                     fontSize = 12.sp,
-                                    fontFamily = MazzardFontFamily
+                                    fontFamily = MazzardFontFamily,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { showStorageLocationDialog = true }
+                                        .padding(vertical = 2.dp)
                                 )
                             }
 
@@ -406,6 +416,20 @@ fun DownloadsScreen(
                                     onDismissRequest = { showManageMenu = false },
                                     containerColor = MaQiDesign.Surface
                                 ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Download location (${selectedStorageOption.label})",
+                                                color = PureWhite,
+                                                fontSize = 13.5.sp,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        },
+                                        onClick = {
+                                            showManageMenu = false
+                                            showStorageLocationDialog = true
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = {
                                             Row(
@@ -851,6 +875,19 @@ fun DownloadsScreen(
                         ).show()
                     }
                 }
+            )
+        }
+
+        if (showStorageLocationDialog) {
+            com.example.ui.components.DownloadStorageLocationDialog(
+                selectedKey = selectedStorageKey,
+                onSelect = { option ->
+                    com.example.data.downloader.DownloadStorage.setSelectedLocationKey(context, option.key)
+                    selectedStorageKey = option.key
+                    MaQiToaster.info("Downloads will save to ${option.label}")
+                    showStorageLocationDialog = false
+                },
+                onDismiss = { showStorageLocationDialog = false }
             )
         }
 

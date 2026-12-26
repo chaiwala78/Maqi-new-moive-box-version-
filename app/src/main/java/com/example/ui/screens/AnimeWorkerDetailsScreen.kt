@@ -78,9 +78,9 @@ import com.example.ui.components.heroEntranceReveal
 import com.example.ui.components.heroStretchBanner
 import com.example.ui.components.rememberHeroStretchOverscroll
 import com.example.ui.components.MaQiDetailCollapsingTopBar
+import com.example.ui.components.MaQiFastScrollbar
 import com.example.ui.components.MaQiRatingBadgeRow
 import com.example.ui.components.MaQiToaster
-import com.example.ui.components.MaQiFastScrollbar
 import com.example.ui.components.captureContainerOrigin
 import com.example.ui.components.maqiCardDepth
 import com.example.ui.theme.*
@@ -123,9 +123,9 @@ fun AnimeWorkerDetailsScreen(
     onPlayEpisode: (anime: Anime, episodeNumber: Int, seasonNumber: Int, server: String) -> Unit,
     onAddToWatchlist: (Anime, String) -> Unit,
     onRemoveFromWatchlist: (Int) -> Unit,
-    onProgressUpdate: (anime: Anime, seasonNumber: Int, episodeNumber: Int, currentSeconds: Int, totalSeconds: Int) -> Unit = { _, _, _, _, _ -> },
     movieBoxDubs: List<com.example.data.moviebox.MovieBoxDubVariant> = emptyList(),
     onSelectDub: ((com.example.data.moviebox.MovieBoxDubVariant) -> Unit)? = null,
+    onProgressUpdate: (anime: Anime, seasonNumber: Int, episodeNumber: Int, currentSeconds: Int, totalSeconds: Int) -> Unit = { _, _, _, _, _ -> },
     isCleanMode: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -153,7 +153,10 @@ fun AnimeWorkerDetailsScreen(
     }
 
     val isMovieBoxAnime = remember(anime?.id) {
-        anime != null && com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime.id)
+        anime != null && (
+            com.example.data.moviebox.MovieBoxCatalogBridge.isMovieBoxId(anime.id) ||
+                com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id)
+            )
     }
 
     val dynamicServerList = remember {
@@ -352,9 +355,10 @@ fun AnimeWorkerDetailsScreen(
             val dl = matchingOfflineAnimeDownload
             val localFile = java.io.File(dl.localM3u8Path)
             val localUriStr = android.net.Uri.fromFile(localFile).toString()
+            val isM3u8 = dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true)
             val offlineType = when {
                 com.example.data.downloader.OfflineDashHelper.isDashMarkerPath(dl.localM3u8Path) -> "dash"
-                dl.localM3u8Path.endsWith(".m3u8", ignoreCase = true) -> "hls"
+                isM3u8 -> "hls"
                 else -> "mp4"
             }
             extractedResult = ExtractResult(
@@ -397,7 +401,7 @@ fun AnimeWorkerDetailsScreen(
 
         val mbResult = withContext(Dispatchers.IO) {
             try {
-                com.example.data.moviebox.MovieBoxStreamBridge.resolveToExtractResult(
+                com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
                     localId = anime.id,
                     anime = anime,
                     titleFallback = anime.displayTitle,
@@ -833,13 +837,24 @@ fun AnimeWorkerDetailsScreen(
                                 onBackClick()
                             }
                         },
+                        onProgressUpdate = { curSec, durSec ->
+                            onProgressUpdate(anime, selectedSeasonNumber, selectedEpisodeNumber, curSec, durSec)
+                        },
                         onError = {
                             MaQiToaster.warning("Stream hiccup — reloading HD stream...")
                             reloadKey++
                         },
-                        onProgressUpdate = { curSec, durSec ->
-                            onProgressUpdate(anime, selectedSeasonNumber, selectedEpisodeNumber, curSec, durSec)
-                        },
+                        onLoadBackup1080p = if (com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id) || anime.rawId?.startsWith("castle_") == true) {
+                            {
+                                com.example.data.castle.CastleStreamBridge.fetchMovieBoxUpgrade(
+                                    primary = streamRes,
+                                    anime = anime,
+                                    titleFallback = anime.displayTitle,
+                                    seasonNumber = selectedSeasonNumber,
+                                    episodeNumber = selectedEpisodeNumber
+                                )
+                            }
+                        } else null,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
