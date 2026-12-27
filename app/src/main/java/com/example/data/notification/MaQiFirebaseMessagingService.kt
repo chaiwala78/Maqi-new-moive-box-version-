@@ -45,13 +45,24 @@ class MaQiFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
+        val channelId = when {
+            data["channel"].equals("updates", ignoreCase = true) ||
+                data["type"].equals("update", ignoreCase = true) ||
+                data["type"].equals("app_update", ignoreCase = true) -> NotificationHelper.CHANNEL_UPDATES
+            data["channel"].equals("recommendations", ignoreCase = true) ||
+                data["type"]?.contains("release", ignoreCase = true) == true ||
+                data["type"]?.contains("recommend", ignoreCase = true) == true -> NotificationHelper.CHANNEL_RECOMMENDATIONS
+            else -> NotificationHelper.CHANNEL_ID
+        }
+
         // 4. Display notification in System Tray & Status Bar
         NotificationHelper.displayNotification(
             context = applicationContext,
             title = title,
             body = body,
             imageUrl = imageUrl,
-            dataPayload = data
+            dataPayload = data,
+            channelId = channelId
         )
     }
 

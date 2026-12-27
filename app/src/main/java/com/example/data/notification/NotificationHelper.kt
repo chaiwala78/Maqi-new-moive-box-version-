@@ -38,7 +38,18 @@ object NotificationHelper {
 
     const val CHANNEL_ID = "maqi_notifications"
     const val CHANNEL_NAME = "MaQi Notifications"
-    const val CHANNEL_DESCRIPTION = "Notifications for new releases, updates, recommendations and announcements"
+    const val CHANNEL_DESCRIPTION = "General announcements and alerts from MaQi"
+
+    const val CHANNEL_RECOMMENDATIONS = "maqi_recommendations"
+    const val CHANNEL_RECOMMENDATIONS_NAME = "New Movies, Anime & Shows"
+    const val CHANNEL_RECOMMENDATIONS_DESCRIPTION = "Personalized alerts for new releases matching what you watch"
+
+    const val CHANNEL_UPDATES = "maqi_updates"
+    const val CHANNEL_UPDATES_NAME = "App Updates"
+    const val CHANNEL_UPDATES_DESCRIPTION = "Notifications when a new MaQi version is available"
+
+    const val EXTRA_OPEN_UPDATE = "extra_open_update"
+    private const val UPDATE_NOTIFICATION_ID = 9101
 
     private val notificationIdGenerator = AtomicInteger(1001)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -51,27 +62,66 @@ object NotificationHelper {
     private const val KEY_LAST_BROADCAST_CHECK_MS = "last_broadcast_check_ms"
     private const val BROADCAST_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000L
 
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
     /**
-     * Initializes and registers the notification channel on Android 8.0 (API 26) and above.
+     * Initializes and registers notification channels on Android 8.0 (API 26) and above.
      */
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             if (notificationManager != null) {
-                val channel = NotificationChannel(
+                val brandLight = ContextCompat.getColor(context, R.color.brand_red)
+
+                val generalChannel = NotificationChannel(
                     CHANNEL_ID,
                     CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = CHANNEL_DESCRIPTION
                     enableLights(true)
-                    lightColor = ContextCompat.getColor(context, R.color.brand_red)
+                    lightColor = brandLight
                     enableVibration(true)
                     setShowBadge(true)
                     lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
                 }
-                notificationManager.createNotificationChannel(channel)
-                Log.d(TAG, "Notification channel '$CHANNEL_ID' created/verified.")
+
+                val recChannel = NotificationChannel(
+                    CHANNEL_RECOMMENDATIONS,
+                    CHANNEL_RECOMMENDATIONS_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = CHANNEL_RECOMMENDATIONS_DESCRIPTION
+                    enableLights(true)
+                    lightColor = brandLight
+                    enableVibration(true)
+                    setShowBadge(true)
+                    lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+                }
+
+                val updateChannel = NotificationChannel(
+                    CHANNEL_UPDATES,
+                    CHANNEL_UPDATES_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = CHANNEL_UPDATES_DESCRIPTION
+                    enableLights(true)
+                    lightColor = brandLight
+                    enableVibration(true)
+                    setShowBadge(true)
+                    lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+                }
+
+                notificationManager.createNotificationChannel(generalChannel)
+                notificationManager.createNotificationChannel(recChannel)
+                notificationManager.createNotificationChannel(updateChannel)
+                Log.d(TAG, "Notification channels created/verified.")
             }
         }
     }
@@ -224,8 +274,10 @@ object NotificationHelper {
         title: String?,
         body: String?,
         imageUrl: String? = null,
-        dataPayload: Map<String, String> = emptyMap()
+        dataPayload: Map<String, String> = emptyMap(),
+        channelId: String = CHANNEL_ID
     ) {
+        if (!hasNotificationPermission(context)) return
         createNotificationChannel(context)
 
         val finalTitle = title?.takeIf { it.isNotBlank() } ?: context.getString(R.string.app_name)
@@ -258,7 +310,7 @@ object NotificationHelper {
         val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
         scope.launch {
-            val notificationBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
+            val notificationBuilder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(finalTitle)
                 .setContentText(finalBody)
@@ -295,12 +347,54 @@ object NotificationHelper {
                 val notificationManager = NotificationManagerCompat.from(context)
                 val notificationId = notificationIdGenerator.incrementAndGet()
                 notificationManager.notify(notificationId, notificationBuilder.build())
-                Log.d(TAG, "Notification displayed successfully: ID=$notificationId, Title=$finalTitle")
+                Log.d(TAG, "Notification displayed successfully: ID=$notificationId, Channel=$channelId, Title=$finalTitle")
             } catch (e: SecurityException) {
                 Log.w(TAG, "Notification permission missing or rejected: ${e.message}")
             } catch (e: Exception) {
                 Log.e(TAG, "Error displaying notification: ${e.message}", e)
             }
+        }
+    }
+
+    fun showAppUpdateNotification(
+        context: Context,
+        versionName: String,
+        changelog: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        createNotificationChannel(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_UPDATE, true)
+            putExtra("from_notification", true)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = PendingIntent.getActivity(context, UPDATE_NOTIFICATION_ID, intent, flags)
+        val summary = changelog.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+            ?: "Tap to download and install the latest version."
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("MaQi v$versionName Update Available")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(changelog.ifBlank { summary }))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setColor(ContextCompat.getColor(context, R.color.brand_red))
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        try {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, builder.build())
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Update notification permission missing: ${e.message}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Update notification failed: ${e.message}")
         }
     }
 

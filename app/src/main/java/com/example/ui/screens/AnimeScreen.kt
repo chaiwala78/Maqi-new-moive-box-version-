@@ -250,10 +250,6 @@ fun AnimeScreen(
                     onSearchBarClick = onSearchShortcut,
                     onShuffleClick = pickRandomFromJsonCatalog
                 )
-                com.example.ui.components.ContentSourceQuickBar(
-                    currentMode = contentSourceMode,
-                    onSelectMode = onContentSourceModeSelect
-                )
                 AnimeScreenSkeleton(modifier = Modifier.weight(1f))
             }
         } else if (selectedFilter == AnimeFilterTab.ALL && !isLoading && trendingList.isEmpty() && animeCategories.values.all { it.isEmpty() }) {
@@ -268,10 +264,6 @@ fun AnimeScreen(
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut,
                     onShuffleClick = pickRandomFromJsonCatalog
-                )
-                com.example.ui.components.ContentSourceQuickBar(
-                    currentMode = contentSourceMode,
-                    onSelectMode = onContentSourceModeSelect
                 )
                 GlobalErrorView(
                     title = "Couldn't Load Anime Catalog",
@@ -304,10 +296,6 @@ fun AnimeScreen(
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut,
                     onShuffleClick = pickRandomFromJsonCatalog
-                )
-                com.example.ui.components.ContentSourceQuickBar(
-                    currentMode = contentSourceMode,
-                    onSelectMode = onContentSourceModeSelect
                 )
 
                 val pullRefreshState = rememberPullToRefreshState()

@@ -714,6 +714,98 @@ object MovieBoxMobileBff {
         return null
     }
 
+    data class MovieBoxPushItem(
+        val messageId: String,
+        val subjectId: String,
+        val title: String,
+        val desc: String,
+        val posterUrl: String,
+        val subjectType: Int = 1
+    )
+
+    /**
+     * Fetches MovieBox's live local push & notify-bar release items using our existing
+     * authed Mobile BFF client (visitor-token auto-refresh + host failover).
+     */
+    suspend fun fetchPushNotifications(): List<MovieBoxPushItem> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<MovieBoxPushItem>()
+        val seenSubjects = mutableSetOf<String>()
+        val deeplinkIdRegex = Regex("""[?&]id=(\d+)""")
+
+        fun extractSubjectId(item: JSONObject): String {
+            val direct = item.optString("subjectId", "").trim()
+            if (direct.isNotEmpty()) return direct
+            val deeplink = item.optString("deeplink", "")
+            return deeplinkIdRegex.find(deeplink)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        }
+
+        fun extractPoster(item: JSONObject, preferImageListFirst: Boolean): String {
+            val keys = if (preferImageListFirst) listOf("imageList", "image", "cover") else listOf("image", "imageList", "cover")
+            for (k in keys) {
+                val arr = item.optJSONArray(k)
+                if (arr != null && arr.length() > 0) {
+                    val first = arr.optString(0, "").trim()
+                    if (first.startsWith("http")) return first
+                    val firstObj = arr.optJSONObject(0)
+                    val objUrl = firstObj?.optString("url", "")?.trim().orEmpty()
+                    if (objUrl.startsWith("http")) return objUrl
+                }
+                val str = item.optString(k, "").trim()
+                if (str.startsWith("http")) return str
+            }
+            return ""
+        }
+
+        fun appendFromRoot(root: JSONObject?, preferImageListFirst: Boolean) {
+            val items = root?.optJSONObject("data")?.optJSONArray("items") ?: return
+            for (i in 0 until items.length()) {
+                val obj = items.optJSONObject(i) ?: continue
+                val subjectId = extractSubjectId(obj)
+                val title = obj.optString("title", "").trim()
+                if (subjectId.isEmpty() || title.isEmpty() || !seenSubjects.add(subjectId)) continue
+                val msgId = obj.optString("messageId", "").trim().ifBlank { subjectId }
+                val desc = obj.optString("desc", "").trim()
+                val poster = extractPoster(obj, preferImageListFirst)
+                val rawType = obj.optInt("subjectType", 0)
+                val inferredType = when {
+                    rawType in listOf(1, 2, 7) -> rawType
+                    obj.optString("deeplink", "").contains("type=2") -> 2
+                    else -> 1
+                }
+                results.add(
+                    MovieBoxPushItem(
+                        messageId = msgId,
+                        subjectId = subjectId,
+                        title = title,
+                        desc = desc,
+                        posterUrl = poster,
+                        subjectType = inferredType
+                    )
+                )
+            }
+        }
+
+        try {
+            appendFromRoot(
+                executeAuthedJson("GET", "/wefeed-mobile-bff/message/push/local/list"),
+                preferImageListFirst = true
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchPushNotifications local/list error: ${e.message}")
+        }
+
+        try {
+            appendFromRoot(
+                executeAuthedJson("GET", "/wefeed-mobile-bff/message/notify-bar/v2?page=1&perPage=30"),
+                preferImageListFirst = false
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchPushNotifications notify-bar/v2 error: ${e.message}")
+        }
+
+        results
+    }
+
     /**
      * Fetches full subject metadata, dubs, cast/crew, real seasons/episodes, and recommendations
      * directly from the official MovieBox Android Mobile BFF:

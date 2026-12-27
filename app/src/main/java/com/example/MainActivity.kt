@@ -249,7 +249,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val allowedStaticRoutes = setOf("home", "anime", "watchlist", "profile", "search", "login", "signup")
+                    val allowedStaticRoutes = setOf("home", "anime", "watchlist", "downloads", "profile", "search", "login", "signup")
 
                     val dataUri = intent?.data
                     if (dataUri != null) {
@@ -733,8 +733,8 @@ class MainActivity : ComponentActivity() {
                                     enterTransition = {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val targetRoute = targetState.destination.route ?: ""
-                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "watchlist", "profile") &&
-                                                targetRoute in listOf("home", "anime", "search", "watchlist", "profile")
+                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "downloads", "profile") &&
+                                                targetRoute in listOf("home", "anime", "search", "downloads", "profile")
                                         val isDetailsTarget = targetRoute.startsWith("details/") || targetRoute.startsWith("anime_details/")
                                         when {
                                             isBottomTabSwitch -> {
@@ -763,8 +763,8 @@ class MainActivity : ComponentActivity() {
                                     exitTransition = {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val targetRoute = targetState.destination.route ?: ""
-                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "watchlist", "profile") &&
-                                                targetRoute in listOf("home", "anime", "search", "watchlist", "profile")
+                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "downloads", "profile") &&
+                                                targetRoute in listOf("home", "anime", "search", "downloads", "profile")
                                         val isDetailsTarget = targetRoute.startsWith("details/") || targetRoute.startsWith("anime_details/")
                                         when {
                                             isBottomTabSwitch -> {
@@ -787,8 +787,8 @@ class MainActivity : ComponentActivity() {
                                     popEnterTransition = {
                                         val initialRoute = initialState.destination.route ?: ""
                                         val targetRoute = targetState.destination.route ?: ""
-                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "watchlist", "profile") &&
-                                                targetRoute in listOf("home", "anime", "search", "watchlist", "profile")
+                                        val isBottomTabSwitch = initialRoute in listOf("home", "anime", "search", "downloads", "profile") &&
+                                                targetRoute in listOf("home", "anime", "search", "downloads", "profile")
                                         val isDetailsOrigin = initialRoute.startsWith("details/") || initialRoute.startsWith("anime_details/")
                                         when {
                                             isBottomTabSwitch -> {
@@ -1286,6 +1286,15 @@ class MainActivity : ComponentActivity() {
                                             popUpTo("home") { inclusive = false }
                                         }
                                     },
+                                    onBackClick = {
+                                        if (!navController.popBackStack()) {
+                                            activeTab = "profile"
+                                            currentRoute = "profile"
+                                            navController.navigate("profile") {
+                                                popUpTo("home") { inclusive = false }
+                                            }
+                                        }
+                                    },
                                     onPlayCustomStream = { item ->
                                         val matchingCw = continueWatchingGlobal.find { it.animeId == item.id }
                                         val resumeEp = matchingCw?.episodeNumber ?: item.episodeProgress.coerceAtLeast(1)
@@ -1303,6 +1312,19 @@ class MainActivity : ComponentActivity() {
                                             episodeInfo = if (resumeProgress > 30) "Episode $resumeEp - Resuming" else "Episode $resumeEp",
                                             playerType = matchingCw?.playerType ?: ""
                                         ))
+                                    }
+                                )
+                            }
+
+                            composable("downloads") {
+                                com.example.ui.screens.DownloadsScreen(
+                                    showBackButton = false,
+                                    onBackClick = {
+                                        activeTab = "home"
+                                        currentRoute = "home"
+                                        navController.navigate("home") {
+                                            popUpTo("home") { inclusive = false }
+                                        }
                                     }
                                 )
                             }
@@ -1346,10 +1368,9 @@ class MainActivity : ComponentActivity() {
                                         navController.navigate("login")
                                     },
                                     onOpenWatchlist = {
-                                        activeTab = "watchlist"
+                                        activeTab = "profile"
                                         currentRoute = "watchlist"
                                         navController.navigate("watchlist") {
-                                            popUpTo("home") { inclusive = false }
                                             launchSingleTop = true
                                         }
                                     },
@@ -1912,11 +1933,11 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // NUVIOMOBILE FLOATING GLASS NAVIGATION BAR WITH JELLY TAB SCRUBBING & DUAL-PASS PILL CLIP
-                    if (!isInPipMode && !isProfileSubScreenOpen && (currentRoute == "home" || currentRoute == "anime" || currentRoute == "watchlist" || currentRoute == "profile" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "curated_collection" || currentRoute == "ranked_genre_movies" || currentRoute == "search")) {
+                    if (!isInPipMode && !isProfileSubScreenOpen && (currentRoute == "home" || currentRoute == "anime" || currentRoute == "downloads" || currentRoute == "profile" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "curated_collection" || currentRoute == "ranked_genre_movies" || currentRoute == "search")) {
                         val selectedTabIndex = when (activeTab) {
                             "home" -> 0
                             "anime" -> 1
-                            "watchlist" -> 2
+                            "downloads" -> 2
                             "profile" -> 3
                             else -> 0
                         }
@@ -1933,7 +1954,7 @@ class MainActivity : ComponentActivity() {
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search" || currentRoute == "watchlist") {
+                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search" || currentRoute == "watchlist" || currentRoute == "downloads") {
                                     navController.popBackStack("home", false)
                                 } else if (currentRoute == "home") {
                                     homeScrollToTopTrigger++
@@ -1953,7 +1974,7 @@ class MainActivity : ComponentActivity() {
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search" || currentRoute == "watchlist") {
+                                if (currentRoute == "details" || currentRoute == "anime_details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "search" || currentRoute == "watchlist" || currentRoute == "downloads") {
                                     navController.popBackStack("anime", false)
                                 } else if (currentRoute == "anime") {
                                     animeScrollToTopTrigger++
@@ -1961,20 +1982,20 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        val selectWatchlistTab: () -> Unit = {
+                        val selectDownloadsTab: () -> Unit = {
                             AppThemeConfig.setCompactScrolled(false)
-                            if (activeTab != "watchlist") {
+                            if (activeTab != "downloads") {
                                 viewModel.searchAnime("", null)
-                                activeTab = "watchlist"
-                                currentRoute = "watchlist"
-                                navController.navigate("watchlist") {
+                                activeTab = "downloads"
+                                currentRoute = "downloads"
+                                navController.navigate("downloads") {
                                     popUpTo("home") { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details") {
-                                    navController.popBackStack("watchlist", false)
+                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details" || currentRoute == "watchlist") {
+                                    navController.popBackStack("downloads", false)
                                 }
                             }
                         }
@@ -1991,7 +2012,7 @@ class MainActivity : ComponentActivity() {
                                     restoreState = true
                                 }
                             } else {
-                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details") {
+                                if (currentRoute == "details" || currentRoute == "see_all" || currentRoute == "ott_provider" || currentRoute == "anime_more" || currentRoute == "anime_details" || currentRoute == "watchlist") {
                                     navController.popBackStack("profile", false)
                                 } else {
                                     resetProfileSubScreens++
@@ -2006,7 +2027,7 @@ class MainActivity : ComponentActivity() {
                                 when (idx) {
                                     0 -> selectHomeTab()
                                     1 -> selectAnimeTab()
-                                    2 -> selectWatchlistTab()
+                                    2 -> selectDownloadsTab()
                                     3 -> selectProfileTab()
                                 }
                             },
@@ -2049,21 +2070,21 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.testTag("navigation_item_anime")
                             )
 
-                            // Tab 3: Watchlist (Official Nuvio sidebar_library vector)
-                            val watchlistSelected = activeTab == "watchlist"
+                            // Tab 3: Downloads
+                            val downloadsSelected = activeTab == "downloads"
                             GlassmorphicNavItem(
-                                selected = watchlistSelected,
-                                onClick = selectWatchlistTab,
+                                selected = downloadsSelected,
+                                onClick = selectDownloadsTab,
                                 icon = {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.sidebar_library),
-                                        contentDescription = "Watchlist",
+                                        painter = painterResource(id = R.drawable.ic_download),
+                                        contentDescription = "Downloads",
                                         tint = LocalContentColor.current,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 },
-                                label = stringResource(R.string.nav_watchlist),
-                                modifier = Modifier.testTag("navigation_item_watchlist")
+                                label = stringResource(R.string.nav_downloads),
+                                modifier = Modifier.testTag("navigation_item_downloads")
                             )
 
                             // Tab 4: Profile
@@ -2134,11 +2155,9 @@ class MainActivity : ComponentActivity() {
                         OfflineOverlay(
                             isOnlineState = isOnlineState,
                             onOpenDownloads = {
-                                AppThemeConfig.requestedProfileSubScreen.value = "DOWNLOADS"
-                                AppThemeConfig.isProfileSubScreenOpen.value = true
-                                activeTab = "profile"
-                                currentRoute = "profile"
-                                navController.navigate("profile") {
+                                activeTab = "downloads"
+                                currentRoute = "downloads"
+                                navController.navigate("downloads") {
                                     popUpTo("home") { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true

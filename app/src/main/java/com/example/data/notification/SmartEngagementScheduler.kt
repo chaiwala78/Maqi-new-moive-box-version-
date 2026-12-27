@@ -47,12 +47,21 @@ object SmartEngagementScheduler {
     private const val KEY_NOTIFIED_TMDB_IDS = "notified_tmdb_ids_csv"
     private const val KEY_ENABLED = "smart_engagement_enabled"
 
-    // 48 hours inactivity threshold
-    private const val INACTIVITY_THRESHOLD_MS = 48L * 60L * 60L * 1000L
-    // Minimum 36 hours gap between any two auto-notifications (prevents daily annoyance)
-    private const val MIN_COOLDOWN_BETWEEN_NOTIFS_MS = 36L * 60L * 60L * 1000L
-    // Weekend check interval (24 hours when landing on Sat/Sun evening)
+    // 36 hours inactivity threshold (or weekend special / fresh release push)
+    private const val INACTIVITY_THRESHOLD_MS = 36L * 60L * 60L * 1000L
+    // Minimum 24 hours gap between any two auto-notifications (fresh daily pick without spam/battery drain)
+    private const val MIN_COOLDOWN_BETWEEN_NOTIFS_MS = 24L * 60L * 60L * 1000L
+    // Check interval when approaching weekend or fresh drop
     private const val WEEKEND_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val KEY_NOTIFIED_MB_IDS = "notified_mb_ids_csv"
+
+    private data class UserTasteProfile(
+        val watchedSubjectIds: Set<String> = emptySet(),
+        val watchedNormTitles: Set<String> = emptySet(),
+        val preferAnime: Boolean = false,
+        val preferSeries: Boolean = false,
+        val preferIndian: Boolean = false
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -64,7 +73,7 @@ object SmartEngagementScheduler {
             .build()
     }
 
-    // Rotating TMDB endpoints for diverse recommendations (Global Trending, Blockbuster Movies, Indian Hits, Top Series/Anime)
+    // Rotating TMDB endpoints for diverse fallback recommendations
     private val TMDB_FEEDS = listOf(
         "trending/all/day",
         "trending/movie/week",
@@ -107,7 +116,7 @@ object SmartEngagementScheduler {
 
     /**
      * Called whenever the user opens or resumes the application.
-     * Resets the inactivity timer and schedules the next smart check (24h for Weekend Special or 48h for Inactivity).
+     * Resets the inactivity timer and schedules the next smart check (24h).
      */
     fun recordAppOpen(context: Context) {
         val appContext = context.applicationContext
@@ -159,7 +168,7 @@ object SmartEngagementScheduler {
         return try {
             val now = Calendar.getInstance()
             val target = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 18) // 6:00 PM prime time
+                set(Calendar.HOUR_OF_DAY, 18) // 6:30 PM prime time
                 set(Calendar.MINUTE, 30)
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
@@ -173,13 +182,91 @@ object SmartEngagementScheduler {
         }
     }
 
+    private fun normalizeTitle(title: String): String {
+        return title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+    }
+
+    private suspend fun buildTasteProfile(context: Context): UserTasteProfile {
+        return try {
+            com.example.data.moviebox.MovieBoxCatalogBridge.init(context)
+            val dao = com.example.data.local.AnimeDatabase.getDatabase(context).animeDao()
+            val cwList = dao.getAllContinueWatchingOnce()
+            val watchlist = dao.getAllWatchlistOnce()
+
+            val watchedSubjects = mutableSetOf<String>()
+            val watchedTitles = mutableSetOf<String>()
+            var animeScore = 0.0
+            var seriesScore = 0.0
+            var movieScore = 0.0
+            var indianScore = 0.0
+
+            val now = System.currentTimeMillis()
+            val fourteenDaysMs = 14L * 24 * 60 * 60 * 1000L
+
+            for (item in cwList) {
+                val norm = normalizeTitle(item.title)
+                if (norm.isNotEmpty()) watchedTitles.add(norm)
+                com.example.data.moviebox.MovieBoxCatalogBridge.resolve(item.animeId)?.subjectId?.let {
+                    if (it.isNotBlank()) watchedSubjects.add(it)
+                }
+                val recency = if (now - item.lastWatchedAt <= fourteenDaysMs) 1.5 else 1.0
+                val weight = if (item.totalSeconds > 0 && item.progressSeconds.toFloat() / item.totalSeconds >= 0.7f) 2.0 * recency else recency
+                when {
+                    item.isAnime -> animeScore += weight
+                    item.episodeNumber > 1 -> seriesScore += weight
+                    else -> movieScore += weight
+                }
+                if (item.title.contains("[hindi]", ignoreCase = true) ||
+                    item.title.contains("[tamil]", ignoreCase = true) ||
+                    item.title.contains("[telugu]", ignoreCase = true)
+                ) {
+                    indianScore += weight
+                }
+            }
+
+            for (item in watchlist) {
+                val norm = normalizeTitle(item.title)
+                if (norm.isNotEmpty()) watchedTitles.add(norm)
+                com.example.data.moviebox.MovieBoxCatalogBridge.resolve(item.id)?.subjectId?.let {
+                    if (it.isNotBlank()) watchedSubjects.add(it)
+                }
+                val typeStr = item.type.orEmpty().uppercase(Locale.ROOT)
+                when {
+                    typeStr.contains("ANIME") || typeStr == "ONA" -> animeScore += 0.8
+                    typeStr.contains("TV") || typeStr.contains("SERIES") || (item.totalEpisodes ?: 0) > 1 -> seriesScore += 0.8
+                    else -> movieScore += 0.6
+                }
+                if (item.title.contains("[hindi]", ignoreCase = true) ||
+                    item.title.contains("[tamil]", ignoreCase = true) ||
+                    item.title.contains("[telugu]", ignoreCase = true)
+                ) {
+                    indianScore += 0.6
+                }
+            }
+
+            UserTasteProfile(
+                watchedSubjectIds = watchedSubjects,
+                watchedNormTitles = watchedTitles,
+                preferAnime = animeScore > seriesScore && animeScore > movieScore && animeScore > 0.0,
+                preferSeries = seriesScore >= movieScore && seriesScore > 0.0,
+                preferIndian = indianScore >= 1.0
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "Taste profile build skipped: ${e.message}")
+            UserTasteProfile()
+        }
+    }
+
     /**
-     * Evaluates whether to send a notification (48h inactivity OR Weekend Special),
-     * enforces a 36-hour minimum cooldown and daytime-only window (11 AM - 10 PM),
-     * then fetches a live non-repeating TMDB Trending Movie/Series with HD Poster Banner.
+     * Evaluates whether to send a personalized release notification:
+     * - Daytime-only window (11 AM - 10:59 PM)
+     * - Strict 24-hour minimum cooldown (never spams every 2 hours)
+     * - Primary: Direct MovieBox push & notify-bar release feed matched to watch history
+     * - Fallback: Live TMDB trending pick via Dual-Node Home Workers
      */
     fun checkAndTriggerEngagement(context: Context) {
         val appContext = context.applicationContext
+        if (!NotificationHelper.hasNotificationPermission(appContext)) return
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
         if (!enabled) return
@@ -194,7 +281,7 @@ object SmartEngagementScheduler {
         val lastOpen = prefs.getLong(KEY_LAST_APP_OPEN, now)
         val lastSent = prefs.getLong(KEY_LAST_NOTIF_SENT, 0L)
 
-        // Enforce 36-hour minimum cooldown so notifications never feel spammy
+        // Enforce 24-hour minimum cooldown so notifications stay helpful and non-spammy
         if (now - lastSent < MIN_COOLDOWN_BETWEEN_NOTIFS_MS) {
             val remainingCooldown = (MIN_COOLDOWN_BETWEEN_NOTIFS_MS - (now - lastSent))
                 .coerceAtLeast(6L * 60L * 60L * 1000L)
@@ -205,22 +292,113 @@ object SmartEngagementScheduler {
         val inactiveDuration = now - lastOpen
         val isWeekend = isWeekendDay()
 
-        // Trigger ONLY if user has been inactive for >= 48 hours OR it is a Weekend (Sat/Sun daytime/evening)
-        if (inactiveDuration < INACTIVITY_THRESHOLD_MS && !isWeekend) {
-            val remainingToInactivity = (INACTIVITY_THRESHOLD_MS - inactiveDuration)
-                .coerceAtLeast(6L * 60L * 60L * 1000L)
-            scheduleNextCheck(appContext, remainingToInactivity)
-            return
-        }
-
         scope.launch {
             val currentIndex = prefs.getInt(KEY_NOTIFICATION_INDEX, 0)
+            val taste = buildTasteProfile(appContext)
+
+            val notifiedMbSet = (prefs.getString(KEY_NOTIFIED_MB_IDS, "") ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+
+            // 1. Primary: Direct MovieBox push/release feed (100% playable subjectId, zero worker cost)
+            val mbPick = try {
+                val pushItems = com.example.data.moviebox.MovieBoxMobileBff.fetchPushNotifications()
+                val freshCandidates = pushItems.filter { item ->
+                    val norm = normalizeTitle(item.title)
+                    item.messageId !in notifiedMbSet &&
+                        item.subjectId !in notifiedMbSet &&
+                        item.subjectId !in taste.watchedSubjectIds &&
+                        (norm.isEmpty() || norm !in taste.watchedNormTitles)
+                }
+                freshCandidates.maxByOrNull { item ->
+                    var score = 0
+                    val lowerTitle = item.title.lowercase(Locale.ROOT)
+                    if (taste.preferSeries && item.subjectType == 2) score += 2
+                    if (!taste.preferSeries && item.subjectType == 1) score += 1
+                    if (taste.preferIndian && (lowerTitle.contains("hindi") || lowerTitle.contains("tamil") || lowerTitle.contains("telugu"))) score += 2
+                    if (taste.preferAnime && (lowerTitle.contains("anime") || lowerTitle.contains("sub") || lowerTitle.contains("dub"))) score += 1
+                    if (item.posterUrl.startsWith("http")) score += 1
+                    score
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "MovieBox push feed check skipped: ${e.message}")
+                null
+            }
+
+            if (mbPick != null) {
+                val subject = com.example.data.moviebox.MovieBoxSubject(
+                    subjectId = mbPick.subjectId,
+                    title = mbPick.title,
+                    posterUrl = mbPick.posterUrl,
+                    backdropUrl = mbPick.posterUrl,
+                    subjectType = mbPick.subjectType,
+                    description = mbPick.desc
+                )
+                val localId = com.example.data.moviebox.MovieBoxCatalogBridge.register(subject)
+                com.example.data.moviebox.MovieBoxCatalogBridge.persistSubject(localId, subject)
+
+                val updatedMbIds = (listOf(mbPick.messageId, mbPick.subjectId) + notifiedMbSet)
+                    .distinct()
+                    .take(60)
+                    .joinToString(",")
+                prefs.edit()
+                    .putString(KEY_NOTIFIED_MB_IDS, updatedMbIds)
+                    .putInt(KEY_NOTIFICATION_INDEX, currentIndex + 1)
+                    .putLong(KEY_LAST_NOTIF_SENT, now)
+                    .apply()
+
+                val prefix = when {
+                    isWeekend -> "🍿 Weekend Pick:"
+                    mbPick.subjectType == 2 -> "🔥 New Series:"
+                    else -> "🎬 Now Available:"
+                }
+                val notifTitle = "$prefix ${mbPick.title}"
+                val notifBody = mbPick.desc.ifBlank {
+                    "Picked for you & ready to stream in HD on MaQi — tap to watch!"
+                }
+
+                NotificationHelper.displayNotification(
+                    context = appContext,
+                    title = notifTitle,
+                    body = notifBody,
+                    imageUrl = mbPick.posterUrl.takeIf { it.startsWith("http") },
+                    dataPayload = mapOf(
+                        "type" to "moviebox_release",
+                        "id" to localId.toString(),
+                        "animeId" to localId.toString(),
+                        "subjectId" to mbPick.subjectId,
+                        "media_type" to if (mbPick.subjectType == 2) "tv" else "movie",
+                        "target" to "details"
+                    ),
+                    channelId = NotificationHelper.CHANNEL_RECOMMENDATIONS
+                )
+
+                scheduleNextCheck(appContext, MIN_COOLDOWN_BETWEEN_NOTIFS_MS)
+                return@launch
+            }
+
+            // 2. If MovieBox push feed returned nothing fresh, fall back to TMDB only on inactivity/weekend
+            if (inactiveDuration < INACTIVITY_THRESHOLD_MS && !isWeekend) {
+                scheduleNextCheck(appContext, MIN_COOLDOWN_BETWEEN_NOTIFS_MS)
+                return@launch
+            }
+
             val notifiedCsv = prefs.getString(KEY_NOTIFIED_TMDB_IDS, "") ?: ""
             val notifiedSet = notifiedCsv.split(",")
                 .mapNotNull { it.trim().toIntOrNull() }
                 .toMutableSet()
 
-            val livePick = fetchLiveTmdbTrendingPick(appContext, currentIndex, notifiedSet)
+            val preferredFeedIdx = when {
+                taste.preferIndian -> 2
+                taste.preferSeries || taste.preferAnime -> 3
+                else -> currentIndex
+            }
+            val livePick = fetchLiveTmdbTrendingPick(appContext, preferredFeedIdx, notifiedSet)
+                ?.takeIf { normalizeTitle(it.title) !in taste.watchedNormTitles }
+                ?: fetchLiveTmdbTrendingPick(appContext, currentIndex, notifiedSet)
+                    ?.takeIf { normalizeTitle(it.title) !in taste.watchedNormTitles }
 
             prefs.edit()
                 .putInt(KEY_NOTIFICATION_INDEX, currentIndex + 1)
@@ -228,8 +406,7 @@ object SmartEngagementScheduler {
                 .apply()
 
             if (livePick != null) {
-                // Save TMDB ID so we never repeat the same movie/series to this user
-                val updatedIds = (listOf(livePick.tmdbId) + notifiedSet).take(25).joinToString(",")
+                val updatedIds = (listOf(livePick.tmdbId) + notifiedSet).take(30).joinToString(",")
                 prefs.edit().putString(KEY_NOTIFIED_TMDB_IDS, updatedIds).apply()
 
                 val ratingBadge = if (livePick.rating >= 5.0) {
@@ -260,10 +437,10 @@ object SmartEngagementScheduler {
                         "animeId" to livePick.tmdbId.toString(),
                         "media_type" to livePick.mediaType,
                         "target" to "details"
-                    )
+                    ),
+                    channelId = NotificationHelper.CHANNEL_RECOMMENDATIONS
                 )
             } else {
-                // Offline fallback
                 val template = FALLBACK_TEMPLATES[currentIndex % FALLBACK_TEMPLATES.size]
                 NotificationHelper.displayNotification(
                     context = appContext,
@@ -274,7 +451,8 @@ object SmartEngagementScheduler {
                         "type" to "engagement",
                         "category" to template.category,
                         "target" to "home"
-                    )
+                    ),
+                    channelId = NotificationHelper.CHANNEL_RECOMMENDATIONS
                 )
             }
 
@@ -429,7 +607,7 @@ class EngagementAlarmReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 // Re-arm schedule after device boot or app update
-                SmartEngagementScheduler.scheduleNextCheck(context.applicationContext, 24L * 60L * 60L * 1000L)
+                SmartEngagementScheduler.scheduleNextCheck(context.applicationContext, 12L * 60L * 60L * 1000L)
             }
         }
     }

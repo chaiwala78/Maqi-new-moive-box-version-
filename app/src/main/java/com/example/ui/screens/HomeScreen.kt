@@ -134,10 +134,6 @@ fun HomeScreen(
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut
                 )
-                com.example.ui.components.ContentSourceQuickBar(
-                    currentMode = contentSourceMode,
-                    onSelectMode = onContentSourceModeSelect
-                )
                 HomeScreenSkeleton(modifier = Modifier.weight(1f))
             }
         } else if (selectedCategory == HomeCategoryTab.ALL && errorMessage != null && trendingList.isEmpty() && homeCategories.values.all { it.isEmpty() }) {
@@ -151,10 +147,6 @@ fun HomeScreen(
                     currentRoute = "home",
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut
-                )
-                com.example.ui.components.ContentSourceQuickBar(
-                    currentMode = contentSourceMode,
-                    onSelectMode = onContentSourceModeSelect
                 )
                 GlobalErrorView(
                     title = "Couldn't Load Movies & Series",
@@ -278,10 +270,6 @@ fun HomeScreen(
                     currentRoute = "home",
                     onSearch = onSearchShortcut,
                     onSearchBarClick = onSearchShortcut
-                )
-                com.example.ui.components.ContentSourceQuickBar(
-                    currentMode = contentSourceMode,
-                    onSelectMode = onContentSourceModeSelect
                 )
 
                 val pullRefreshState = rememberPullToRefreshState()

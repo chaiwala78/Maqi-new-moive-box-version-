@@ -676,163 +676,14 @@ fun ProfileSettingsGroup(
             HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
 
             ProfileRowWithIconAndText(
-                title = "Offline Downloads",
-                subtitle = "Manage downloaded anime episodes",
-                icon = Icons.Default.FileDownload,
+                title = stringResource(R.string.title_appearance),
+                subtitle = if (activeTheme == "DEFAULT") "System" else activeTheme.lowercase().replaceFirstChar { it.uppercase() },
+                icon = Icons.Default.Contrast,
                 onClick = {
                     triggerHaptic()
-                    onOpenSubScreen("DOWNLOADS")
+                    onOpenAppearanceSheet()
                 }
             )
-
-            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
-
-            var selectedStorageKey by remember {
-                mutableStateOf(com.example.data.downloader.DownloadStorage.getSelectedLocationKey(context))
-            }
-            var showDownloadLocationDialog by remember { mutableStateOf(false) }
-            val currentStorageOption = remember(context, selectedStorageKey) {
-                com.example.data.downloader.DownloadStorage.getSelectedOption(context)
-            }
-
-            ProfileRowWithIconAndText(
-                title = "Download Location",
-                subtitle = "${currentStorageOption.label} • ${com.example.data.downloader.DownloadStorage.formatFreeGb(currentStorageOption.availableBytes)}",
-                icon = Icons.Default.Dns,
-                onClick = {
-                    triggerHaptic()
-                    showDownloadLocationDialog = true
-                }
-            )
-
-            if (showDownloadLocationDialog) {
-                com.example.ui.components.DownloadStorageLocationDialog(
-                    selectedKey = selectedStorageKey,
-                    onSelect = { option ->
-                        com.example.data.downloader.DownloadStorage.setSelectedLocationKey(context, option.key)
-                        selectedStorageKey = option.key
-                        showDownloadLocationDialog = false
-                    },
-                    onDismiss = { showDownloadLocationDialog = false }
-                )
-            }
-
-            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
-
-            val cacheScope = rememberCoroutineScope()
-            var cacheSizeBytes by remember { mutableLongStateOf(0L) }
-            var isCacheSizeLoaded by remember { mutableStateOf(false) }
-            var isClearingCache by remember { mutableStateOf(false) }
-            var showClearCacheDialog by remember { mutableStateOf(false) }
-
-            LaunchedEffect(Unit) {
-                cacheSizeBytes = AppCacheManager.getTempCacheSizeBytes(context)
-                isCacheSizeLoaded = true
-            }
-
-            val formattedCacheSize = remember(cacheSizeBytes) {
-                AppCacheManager.formatSize(cacheSizeBytes)
-            }
-            val cacheSubtitle = when {
-                isClearingCache -> stringResource(R.string.clear_cache_clearing)
-                !isCacheSizeLoaded -> stringResource(R.string.subtitle_clear_cache_desc)
-                else -> stringResource(R.string.subtitle_clear_cache_size, formattedCacheSize)
-            }
-
-            ProfileRowWithIconAndText(
-                title = stringResource(R.string.title_clear_cache),
-                subtitle = cacheSubtitle,
-                icon = Icons.Default.DeleteSweep,
-                showChevron = false,
-                modifier = Modifier.testTag("clear_cache_row"),
-                rightContent = if (isClearingCache) {
-                    {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = Color(0xFFA1A2AA)
-                        )
-                    }
-                } else {
-                    {
-                        Text(
-                            text = if (isCacheSizeLoaded) formattedCacheSize else "",
-                            color = Color(0xFF8E8E93),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = MazzardFontFamily
-                        )
-                    }
-                },
-                onClick = {
-                    if (!isClearingCache) {
-                        triggerHaptic()
-                        showClearCacheDialog = true
-                    }
-                }
-            )
-
-            if (showClearCacheDialog) {
-                AlertDialog(
-                    onDismissRequest = { showClearCacheDialog = false },
-                    containerColor = SurfaceColor,
-                    titleContentColor = Color.White,
-                    textContentColor = Color(0xFFA1A2AA),
-                    title = {
-                        Text(
-                            text = stringResource(R.string.clear_cache_confirm_title),
-                            fontFamily = MazzardFontFamily,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = stringResource(R.string.clear_cache_confirm_body, formattedCacheSize),
-                            fontFamily = MazzardFontFamily,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showClearCacheDialog = false
-                                isClearingCache = true
-                                cacheScope.launch {
-                                    val freedBytes = AppCacheManager.clearTempCaches(context)
-                                    cacheSizeBytes = AppCacheManager.getTempCacheSizeBytes(context)
-                                    isClearingCache = false
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(
-                                            R.string.clear_cache_done,
-                                            AppCacheManager.formatSize(freedBytes)
-                                        ),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.testTag("confirm_clear_cache_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.btn_clear),
-                                color = Color(0xFFEF4444),
-                                fontFamily = MazzardFontFamily,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showClearCacheDialog = false }) {
-                            Text(
-                                text = stringResource(R.string.btn_cancel),
-                                color = Color(0xFFA1A2AA),
-                                fontFamily = MazzardFontFamily
-                            )
-                        }
-                    }
-                )
-            }
 
             HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
 
@@ -937,18 +788,6 @@ fun ProfileSettingsGroup(
 
             HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
 
-            ProfileRowWithIconAndText(
-                title = stringResource(R.string.title_appearance),
-                subtitle = if (activeTheme == "DEFAULT") "System" else activeTheme.lowercase().replaceFirstChar { it.uppercase() },
-                icon = Icons.Default.Contrast,
-                onClick = {
-                    triggerHaptic()
-                    onOpenAppearanceSheet()
-                }
-            )
-
-            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
-
             var selectedStrength by remember {
                 val savedStr = sharedPrefs.getString("haptic_strength", "soft") ?: "soft"
                 mutableStateOf(HapticStrength.fromId(savedStr))
@@ -1011,20 +850,6 @@ fun ProfileSettingsGroup(
         border = BorderStroke(1.dp, CardBorderColor)
     ) {
         Column {
-            var showRequestDialog by remember { mutableStateOf(false) }
-
-            ProfileRowWithIconAndText(
-                title = stringResource(R.string.title_request_content),
-                subtitle = stringResource(R.string.subtitle_request_content),
-                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                onClick = {
-                    triggerHaptic()
-                    showRequestDialog = true
-                }
-            )
-
-            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
-
             ProfileRowWithIconAndText(
                 title = stringResource(R.string.title_user_guide),
                 subtitle = stringResource(R.string.subtitle_user_guide),
@@ -1065,16 +890,6 @@ fun ProfileSettingsGroup(
                     onOpenSubScreen("DEVELOPERS")
                 }
             )
-
-            if (showRequestDialog) {
-                com.example.ui.components.ReportRequestDialog(
-                    initialKind = "request",
-                    onDismiss = { showRequestDialog = false },
-                    onSubmitted = { msg ->
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }
-                )
-            }
         }
     }
 
@@ -1126,6 +941,133 @@ fun ProfileSettingsGroup(
                 }
             )
         }
+    }
+
+    Spacer(modifier = Modifier.height(16.dp))
+
+    // Separate Clear Cache Card (kept low-key near bottom)
+    val cacheScope = rememberCoroutineScope()
+    var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+    var isCacheSizeLoaded by remember { mutableStateOf(false) }
+    var isClearingCache by remember { mutableStateOf(false) }
+    var showClearCacheDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cacheSizeBytes = AppCacheManager.getTempCacheSizeBytes(context)
+        isCacheSizeLoaded = true
+    }
+
+    val formattedCacheSize = remember(cacheSizeBytes) {
+        AppCacheManager.formatSize(cacheSizeBytes)
+    }
+    val cacheSubtitle = when {
+        isClearingCache -> stringResource(R.string.clear_cache_clearing)
+        !isCacheSizeLoaded -> stringResource(R.string.subtitle_clear_cache_desc)
+        else -> stringResource(R.string.subtitle_clear_cache_size, formattedCacheSize)
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceColor),
+        border = BorderStroke(1.dp, CardBorderColor)
+    ) {
+        ProfileRowWithIconAndText(
+            title = stringResource(R.string.title_clear_cache),
+            subtitle = cacheSubtitle,
+            icon = Icons.Default.DeleteSweep,
+            showChevron = false,
+            modifier = Modifier.testTag("clear_cache_row"),
+            rightContent = if (isClearingCache) {
+                {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFFA1A2AA)
+                    )
+                }
+            } else {
+                {
+                    Text(
+                        text = if (isCacheSizeLoaded) formattedCacheSize else "",
+                        color = Color(0xFF8E8E93),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = MazzardFontFamily
+                    )
+                }
+            },
+            onClick = {
+                if (!isClearingCache) {
+                    triggerHaptic()
+                    showClearCacheDialog = true
+                }
+            }
+        )
+    }
+
+    if (showClearCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheDialog = false },
+            containerColor = SurfaceColor,
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFA1A2AA),
+            title = {
+                Text(
+                    text = stringResource(R.string.clear_cache_confirm_title),
+                    fontFamily = MazzardFontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.clear_cache_confirm_body, formattedCacheSize),
+                    fontFamily = MazzardFontFamily,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearCacheDialog = false
+                        isClearingCache = true
+                        cacheScope.launch {
+                            val freedBytes = AppCacheManager.clearTempCaches(context)
+                            cacheSizeBytes = AppCacheManager.getTempCacheSizeBytes(context)
+                            isClearingCache = false
+                            Toast.makeText(
+                                context,
+                                context.getString(
+                                    R.string.clear_cache_done,
+                                    AppCacheManager.formatSize(freedBytes)
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_clear_cache_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.btn_clear),
+                        color = Color(0xFFEF4444),
+                        fontFamily = MazzardFontFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheDialog = false }) {
+                    Text(
+                        text = stringResource(R.string.btn_cancel),
+                        color = Color(0xFFA1A2AA),
+                        fontFamily = MazzardFontFamily
+                    )
+                }
+            }
+        )
     }
 
     Spacer(modifier = Modifier.height(16.dp))

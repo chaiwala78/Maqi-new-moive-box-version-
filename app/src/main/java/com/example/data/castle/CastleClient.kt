@@ -932,26 +932,63 @@ object CastleClient {
                 for (i in 0 until videosArr.length()) {
                     val v = videosArr.optJSONObject(i) ?: continue
                     val res = v.optInt("resolution", -1)
-                    val isVip = v.optBoolean("premiumProPermission", false)
+                    val isVip = v.optBoolean("premiumProPermission", false) || v.optBoolean("vip", false)
                     if (res in 0..4 && !isVip) add(res)
                 }
             }.distinct()
         }
 
+        fun formatVideosFlags(videosArr: JSONArray?): String {
+            if (videosArr == null || videosArr.length() == 0) return "[]"
+            return buildList {
+                for (i in 0 until videosArr.length()) {
+                    val v = videosArr.optJSONObject(i) ?: continue
+                    val res = v.optInt("resolution", -1)
+                    val vip = v.optBoolean("premiumProPermission", false) || v.optBoolean("vip", false)
+                    add("r$res:vip=$vip")
+                }
+            }.joinToString(prefix = "[", postfix = "]")
+        }
+
+        fun isSignedStreamUrl(url: String): Boolean =
+            url.contains("Signature=", ignoreCase = true) ||
+                url.contains("KeyName=", ignoreCase = true) ||
+                url.contains("Expires=", ignoreCase = true)
+
+        val videoEndpoint = "film-api/v2.0.7/movie/getVideo2"
+
         // Read allowed (non-VIP) resolutions declared on episode metadata
-        val epFreeRes = parseAvailableFreeResolutions(foundEp?.optJSONArray("videos"))
+        val epVideosArr = foundEp?.optJSONArray("videos")
+        val epFreeRes = parseAvailableFreeResolutions(epVideosArr)
         val preferredOrder = buildList {
             if (epFreeRes.isNotEmpty()) {
                 addAll(epFreeRes.sortedDescending())
             } else {
-                add(2) // Default 720p request; Castle returns actual free stream (e.g. 1080p for short shows)
+                add(2) // Default 720p request when episode metadata omits available resolutions
             }
         }
-        val initialRes = preferredOrder.firstOrNull { it == 2 } ?: preferredOrder.first()
+        // Prefer the highest resolution actually declared as available and non-VIP
+        val initialRes = preferredOrder.first()
+        Log.i(TAG, "getPlayInfo $targetMovieId/$epId epVideos=${formatVideosFlags(epVideosArr)} preferredFreeOrder=$preferredOrder initialRes=$initialRes")
 
-        var primaryJson = executePost("film-api/v2.0.1/movie/getVideo2", buildVideoBody(initialRes))
-        var primaryCode = primaryJson?.optInt("code", 200) ?: -1
+        var primaryJson = executePost(videoEndpoint, buildVideoBody(initialRes))
+        var primaryCode = primaryJson?.optInt("code", -1) ?: -1
         var primaryData = primaryJson?.optJSONObject("data")
+        var primaryReqRes = initialRes
+        run {
+            val u = primaryData?.optString("videoUrl").orEmpty().trim()
+            val retRes = if (primaryData != null && primaryData.has("resolution") && !primaryData.isNull("resolution")) {
+                primaryData.optInt("resolution", -1).toString()
+            } else "none"
+            Log.i(
+                TAG,
+                "getVideo2[$videoEndpoint] $targetMovieId/$epId reqRes=$initialRes code=$primaryCode " +
+                    "retRes=$retRes permDenied=${primaryData?.optBoolean("permissionDenied", false)} " +
+                    "isPreview=${primaryData?.optBoolean("isPreview", false)} hasUrl=${u.isNotBlank()} " +
+                    "signed=${if (u.isNotBlank()) isSignedStreamUrl(u) else false} " +
+                    "videos=${formatVideosFlags(primaryData?.optJSONArray("videos"))}"
+            )
+        }
 
         // Fallback to another non-VIP resolution if initial request returned no playable URL (never bypass preview/permissionDenied)
         if ((primaryJson == null || primaryCode != 200 || primaryData?.optString("videoUrl").isNullOrBlank()) &&
@@ -960,13 +997,26 @@ object CastleClient {
         ) {
             for (altRes in preferredOrder) {
                 if (altRes == initialRes) continue
-                val altJson = executePost("film-api/v2.0.1/movie/getVideo2", buildVideoBody(altRes))
-                val altCode = altJson?.optInt("code", 200) ?: -1
+                val altJson = executePost(videoEndpoint, buildVideoBody(altRes))
+                val altCode = altJson?.optInt("code", -1) ?: -1
                 val altData = altJson?.optJSONObject("data")
-                if (altJson != null && altCode == 200 && !altData?.optString("videoUrl").isNullOrBlank()) {
+                val altUrl = altData?.optString("videoUrl").orEmpty().trim()
+                val altRetRes = if (altData != null && altData.has("resolution") && !altData.isNull("resolution")) {
+                    altData.optInt("resolution", -1).toString()
+                } else "none"
+                Log.i(
+                    TAG,
+                    "getVideo2-fallback[$videoEndpoint] $targetMovieId/$epId reqRes=$altRes code=$altCode " +
+                        "retRes=$altRetRes permDenied=${altData?.optBoolean("permissionDenied", false)} " +
+                        "isPreview=${altData?.optBoolean("isPreview", false)} hasUrl=${altUrl.isNotBlank()} " +
+                        "signed=${if (altUrl.isNotBlank()) isSignedStreamUrl(altUrl) else false} " +
+                        "videos=${formatVideosFlags(altData?.optJSONArray("videos"))}"
+                )
+                if (altJson != null && altCode == 200 && altUrl.isNotBlank()) {
                     primaryJson = altJson
                     primaryCode = altCode
                     primaryData = altData
+                    primaryReqRes = altRes
                     break
                 }
             }
@@ -1006,26 +1056,37 @@ object CastleClient {
         val (primaryResId, primaryQuality) = detectQuality(
             resHint = streamData.optInt("resolution", -1),
             videoUrl = videoUrl,
-            fallbackRes = initialRes
+            fallbackRes = primaryReqRes
         )
         streams.add(CastleStream(quality = primaryQuality, url = videoUrl, resolutionId = primaryResId, headers = streamHeaders))
 
-        // Fetch ALL remaining authorized (non-VIP) resolutions declared by Castle so the Quality tab isn't locked to 720p.
+        // Fetch ALL remaining authorized (non-VIP) resolutions declared by Castle.
         // Strictly respects server-side permissionDenied & isPreview flags (never probes VIP resolutions).
         val responseFreeRes = (parseAvailableFreeResolutions(streamData.optJSONArray("videos")) + epFreeRes)
             .distinct()
-            .filter { it != initialRes && it != primaryResId }
+            .filter { it != primaryReqRes && it != primaryResId }
         if (responseFreeRes.isNotEmpty()) {
             val extraStreams = coroutineScope {
                 responseFreeRes.map { res ->
                     async(Dispatchers.IO) {
                         try {
-                            val rJson = executePost("film-api/v2.0.1/movie/getVideo2", buildVideoBody(res)) ?: return@async null
-                            if (rJson.optInt("code", 200) != 200) return@async null
-                            val rData = rJson.optJSONObject("data") ?: return@async null
-                            if (rData.optBoolean("permissionDenied", false)) return@async null
-                            val rUrl = rData.optString("videoUrl", "").trim()
-                            if (rUrl.isBlank() || rData.optBoolean("isPreview", false) || rUrl.contains("index_preview", ignoreCase = true)) {
+                            val rJson = executePost(videoEndpoint, buildVideoBody(res)) ?: return@async null
+                            val rCode = rJson.optInt("code", -1)
+                            val rData = rJson.optJSONObject("data")
+                            val rPermDenied = rData?.optBoolean("permissionDenied", false) ?: false
+                            val rUrl = rData?.optString("videoUrl").orEmpty().trim()
+                            val rPreview = rData?.optBoolean("isPreview", false) == true ||
+                                rUrl.contains("index_preview", ignoreCase = true)
+                            val rRetRes = if (rData != null && rData.has("resolution") && !rData.isNull("resolution")) {
+                                rData.optInt("resolution", -1).toString()
+                            } else "none"
+                            Log.i(
+                                TAG,
+                                "getVideo2-extra[$videoEndpoint] $targetMovieId/$epId reqRes=$res code=$rCode " +
+                                    "retRes=$rRetRes permDenied=$rPermDenied isPreview=$rPreview " +
+                                    "hasUrl=${rUrl.isNotBlank()} signed=${if (rUrl.isNotBlank()) isSignedStreamUrl(rUrl) else false}"
+                            )
+                            if (rCode != 200 || rData == null || rPermDenied || rUrl.isBlank() || rPreview) {
                                 return@async null
                             }
                             val (detResId, detQuality) = detectQuality(
@@ -1034,7 +1095,8 @@ object CastleClient {
                                 fallbackRes = res
                             )
                             CastleStream(quality = detQuality, url = rUrl, resolutionId = detResId, headers = streamHeaders)
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.w(TAG, "getVideo2-extra error $targetMovieId/$epId reqRes=$res: ${e.message}")
                             null
                         }
                     }
@@ -1048,9 +1110,7 @@ object CastleClient {
         }
 
         // Only probe sibling unsigned paths when Castle didn't provide an explicit resolution list
-        val isSignedUrl = videoUrl.contains("Signature=", ignoreCase = true) ||
-            videoUrl.contains("KeyName=", ignoreCase = true) ||
-            videoUrl.contains("Expires=", ignoreCase = true)
+        val isSignedUrl = isSignedStreamUrl(videoUrl)
         if (!isSignedUrl && responseFreeRes.isEmpty() && videoUrl.contains("/720/")) {
             val candidate1080 = videoUrl.replace("/720/", "/1080/")
             try {
@@ -1069,6 +1129,7 @@ object CastleClient {
         val sortedStreams = streams
             .distinctBy { it.quality }
             .sortedByDescending { it.resolutionId }
+        Log.i(TAG, "getPlayInfo resolved $targetMovieId/$epId qualities=${sortedStreams.map { "${it.quality}(r${it.resolutionId})" }}")
 
         val subtitles = buildList {
             val subsArr = streamData.optJSONArray("subtitles")
