@@ -96,6 +96,19 @@ data class CastleStreamBundle(
 ) {
     fun toExtractResult(audioLabel: String = "Original"): ExtractResult? {
         if (permissionDenied || isPreviewOnly) return null
+        return buildExtractResult(audioLabel = audioLabel, sourceName = "Castle HD")
+    }
+
+    /**
+     * Builds a playable [ExtractResult] for a server-returned preview playlist ONLY when
+     * explicitly requested by the user. Never returns a stream if `permissionDenied` is true.
+     */
+    fun toPreviewExtractResult(audioLabel: String = "Original"): ExtractResult? {
+        if (permissionDenied || !isPreviewOnly) return null
+        return buildExtractResult(audioLabel = audioLabel, sourceName = "Castle Preview")
+    }
+
+    private fun buildExtractResult(audioLabel: String, sourceName: String): ExtractResult? {
         val validStreams = streams
             .filter { it.url.startsWith("http") }
             .distinctBy { it.quality }
@@ -124,9 +137,10 @@ data class CastleStreamBundle(
             }
 
         val mappedLinks = validStreams.mapIndexed { idx, stream ->
+            val labelPrefix = if (isPreviewOnly) "Castle Preview" else "Castle"
             ExtractedStreamLink(
                 id = "castle_${idx}_${stream.quality}",
-                name = "Castle ${stream.quality}",
+                name = "$labelPrefix ${stream.quality}",
                 quality = stream.quality,
                 url = stream.url,
                 type = stream.type,
@@ -140,8 +154,8 @@ data class CastleStreamBundle(
             headers = preferred.headers,
             subtitleTracks = mappedSubs,
             streamLinks = mappedLinks,
-            downloadLinks = mappedLinks,
-            sourceName = "Castle HD"
+            downloadLinks = if (isPreviewOnly) emptyList() else mappedLinks,
+            sourceName = sourceName
         )
     }
 }

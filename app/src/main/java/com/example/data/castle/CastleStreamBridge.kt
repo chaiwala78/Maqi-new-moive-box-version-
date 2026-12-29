@@ -18,6 +18,14 @@ object CastleStreamBridge {
     var lastErrorMessage: String? = null
         private set
 
+    @Volatile
+    var lastErrorIsPreviewOnly: Boolean = false
+        private set
+
+    @Volatile
+    var lastPreviewResult: ExtractResult? = null
+        private set
+
     suspend fun resolveToExtractResult(
         localId: Int,
         anime: Anime? = null,
@@ -28,6 +36,8 @@ object CastleStreamBridge {
         onStatusUpdate: ((String) -> Unit)? = null
     ): ExtractResult? {
         lastErrorMessage = null
+        lastErrorIsPreviewOnly = false
+        lastPreviewResult = null
         var subject = if (CastleCatalogBridge.isCastleId(localId)) {
             CastleCatalogBridge.resolve(localId)
         } else null
@@ -72,6 +82,10 @@ object CastleStreamBridge {
 
         if (bundle.permissionDenied || bundle.isPreviewOnly) {
             lastErrorMessage = bundle.errorMessage?.takeIf { it.isNotBlank() } ?: "Restricted by Castle server"
+            lastErrorIsPreviewOnly = bundle.isPreviewOnly && !bundle.permissionDenied
+            lastPreviewResult = if (lastErrorIsPreviewOnly) {
+                bundle.toPreviewExtractResult(audioLabel = cleanLang ?: "Original")
+            } else null
             Log.i(TAG, "Castle stream restricted (${bundle.errorMessage}) for ${resolved.title}")
             return null
         }
@@ -192,6 +206,30 @@ object CastleStreamBridge {
             }
             return null
         }
+    }
+
+    /**
+     * Explicit user-initiated fallback to MovieBox for the current title when Castle is
+     * unavailable or preview-only (works without changing the global ContentSourceMode).
+     */
+    suspend fun resolveMovieBoxBackup(
+        anime: Anime? = null,
+        titleFallback: String? = null,
+        seasonNumber: Int = 1,
+        episodeNumber: Int = 1,
+        audioLabelOverride: String? = null,
+        onStatusUpdate: ((String) -> Unit)? = null
+    ): ExtractResult? {
+        onStatusUpdate?.invoke("Loading from MovieBox backup...")
+        return MovieBoxStreamBridge.resolveToExtractResult(
+            localId = 0,
+            anime = anime?.copy(id = 0, rawId = null),
+            titleFallback = anime?.displayTitle ?: titleFallback,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            audioLabelOverride = audioLabelOverride,
+            onStatusUpdate = onStatusUpdate
+        )
     }
 
     /**

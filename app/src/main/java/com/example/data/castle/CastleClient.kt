@@ -1045,8 +1045,41 @@ object CastleClient {
         if (videoUrl.isBlank()) {
             return@withContext CastleStreamBundle(errorMessage = "Castle returned no playable stream")
         }
+        val subtitles = buildList {
+            val subsArr = streamData.optJSONArray("subtitles")
+            if (subsArr != null) {
+                for (i in 0 until subsArr.length()) {
+                    val s = subsArr.optJSONObject(i) ?: continue
+                    val subUrl = s.optString("url").trim()
+                    if (subUrl.startsWith("http")) {
+                        add(
+                            CastleSubtitle(
+                                language = s.optString("title", "English").ifBlank { "English" },
+                                abbreviate = s.optString("abbreviate", ""),
+                                url = subUrl
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
         if (isPreview) {
+            val (previewResId, previewQuality) = detectQuality(
+                resHint = streamData.optInt("resolution", -1),
+                videoUrl = videoUrl,
+                fallbackRes = initialRes
+            )
             return@withContext CastleStreamBundle(
+                streams = listOf(
+                    CastleStream(
+                        quality = previewQuality,
+                        url = videoUrl,
+                        resolutionId = previewResId,
+                        headers = streamHeaders
+                    )
+                ),
+                subtitles = subtitles,
                 isPreviewOnly = true,
                 errorMessage = "Preview-only title on Castle (full stream restricted by Castle server)"
             )
@@ -1130,25 +1163,6 @@ object CastleClient {
             .distinctBy { it.quality }
             .sortedByDescending { it.resolutionId }
         Log.i(TAG, "getPlayInfo resolved $targetMovieId/$epId qualities=${sortedStreams.map { "${it.quality}(r${it.resolutionId})" }}")
-
-        val subtitles = buildList {
-            val subsArr = streamData.optJSONArray("subtitles")
-            if (subsArr != null) {
-                for (i in 0 until subsArr.length()) {
-                    val s = subsArr.optJSONObject(i) ?: continue
-                    val subUrl = s.optString("url").trim()
-                    if (subUrl.startsWith("http")) {
-                        add(
-                            CastleSubtitle(
-                                language = s.optString("title", "English").ifBlank { "English" },
-                                abbreviate = s.optString("abbreviate", ""),
-                                url = subUrl
-                            )
-                        )
-                    }
-                }
-            }
-        }
 
         CastleStreamBundle(streams = sortedStreams, subtitles = subtitles)
     }
