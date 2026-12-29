@@ -1670,15 +1670,31 @@ object MovieBoxClient {
                 }
             if (mobileBundle != null && mobileBundle.streams.isNotEmpty()) {
                 val shortOnly = isAllShortMovie(mobileBundle.streams)
-                if (!mobileBundle.isLimited && !shortOnly) {
+                val bestMobile1080 = mobileBundle.streams
+                    .filter { it.resolutionInt >= 1080 }
+                    .maxByOrNull { it.sizeBytes }
+                val isLowBitrateMobile1080 = bestMobile1080 != null &&
+                    !subject.isSeries &&
+                    bestMobile1080.durationSeconds >= 1800 &&
+                    bestMobile1080.sizeBytes > 0L &&
+                    (bestMobile1080.sizeBytes / bestMobile1080.durationSeconds.toLong()) < 110_000L
+                val hasCrispFullStream = mobileBundle.streams.any {
+                    it.resolutionInt >= 1080 && (
+                        it.isDash ||
+                        it.sizeBytes == 0L ||
+                        it.durationSeconds < 1800 ||
+                        (it.sizeBytes / it.durationSeconds.toLong()) >= 110_000L
+                    )
+                }
+                if (!mobileBundle.isLimited && !shortOnly && hasCrispFullStream && !isLowBitrateMobile1080) {
                     return@withContext mobileBundle
                 }
-                // Keep play-info/v2 results as fallback + captions, then hunt failover mirrors
+                // Keep play-info/v2 results as fallback + captions, then hunt higher-bitrate/failover mirrors
                 mobileLimited = mobileBundle.isLimited
                 streams.addAll(mobileBundle.streams)
                 subtitles.addAll(mobileBundle.subtitles)
                 debugLines.add(mobileBundle.rawDebugInfo)
-                Log.w(TAG, "MovieBox play-info/v2 looks short/limited (short=$shortOnly, limited=${mobileBundle.isLimited}); checking failover mirrors for ${subject.title}")
+                Log.w(TAG, "MovieBox play-info/v2 needs quality/failover check (short=$shortOnly, limited=${mobileBundle.isLimited}, lowBr1080=$isLowBitrateMobile1080); checking mirrors for ${subject.title}")
             }
 
             // Secondary Mobile BFF mirror lookup (`resource/v2`) when play-info/v2 failed, was limited, or looked short

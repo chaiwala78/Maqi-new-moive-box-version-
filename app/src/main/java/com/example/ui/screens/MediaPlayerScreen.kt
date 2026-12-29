@@ -27,6 +27,8 @@ import com.example.ui.theme.LocalOnThemeColor
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.rememberHapticFeedback
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.launch
 
 private fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -585,19 +587,31 @@ fun MediaPlayerScreen(
                     modifier = Modifier.padding(horizontal = 28.dp)
                 ) {
                     val activeMode = com.example.data.castle.ContentSourceManager.mode.value
+                    val castleReason = com.example.data.castle.CastleStreamBridge.lastErrorMessage
+                    val isCastlePreviewOnly = com.example.data.castle.CastleStreamBridge.lastErrorIsPreviewOnly
+                    val castlePreviewResult = com.example.data.castle.CastleStreamBridge.lastPreviewResult
+                    val showMovieBoxBackupAction = (activeMode == com.example.data.castle.ContentSourceMode.CASTLE || isCastleTarget)
+                    var isTryingMovieBoxBackup by remember { mutableStateOf(false) }
+                    var backupErrorNote by remember { mutableStateOf<String?>(null) }
+                    val errorScope = rememberCoroutineScope()
+
                     val errorTitle = when {
+                        isCastlePreviewOnly && (activeMode == com.example.data.castle.ContentSourceMode.CASTLE || isCastleTarget) ->
+                            "Preview Only on Castle"
                         activeMode == com.example.data.castle.ContentSourceMode.CASTLE || isCastleTarget ->
                             if (activeMode == com.example.data.castle.ContentSourceMode.AUTO) "Stream Busy or Unavailable" else "Unavailable on Castle"
                         activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX -> "Unavailable on MovieBox"
                         else -> "Direct Stream Busy or Unavailable"
                     }
-                    val castleReason = com.example.data.castle.CastleStreamBridge.lastErrorMessage
                     val errorDesc = when {
+                        backupErrorNote != null -> backupErrorNote!!
+                        activeMode == com.example.data.castle.ContentSourceMode.CASTLE && isCastlePreviewOnly ->
+                            "Castle only returned a short preview for this title. You can play the full stream via MovieBox backup without changing your Castle setting."
                         activeMode == com.example.data.castle.ContentSourceMode.CASTLE ->
                             if (!castleReason.isNullOrBlank()) {
-                                "$castleReason (no MovieBox backup in Castle Only mode)."
+                                "$castleReason. You can retry Castle or play via MovieBox backup."
                             } else {
-                                "Castle didn't return a playable stream for this title (no MovieBox backup in Castle Only mode)."
+                                "Castle didn't return a playable stream for this title. You can retry Castle or play via MovieBox backup."
                             }
                         activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX ->
                             "MovieBox didn't return a playable stream for this title (no Castle backup in MovieBox Only mode)."
@@ -620,20 +634,88 @@ fun MediaPlayerScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(20.dp))
-                    Button(
-                        onClick = {
-                            haptic()
-                            reloadKey++
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BrandRed,
-                            contentColor = LocalOnThemeColor.current
-                        ),
-                        modifier = Modifier.testTag("retry_direct_stream_btn")
-                    ) {
-                        Text("⚡ Retry Direct Stream", color = LocalOnThemeColor.current, fontWeight = FontWeight.Bold)
+                    if (showMovieBoxBackupAction) {
+                        Button(
+                            onClick = {
+                                if (isTryingMovieBoxBackup) return@Button
+                                haptic()
+                                backupErrorNote = null
+                                isTryingMovieBoxBackup = true
+                                errorScope.launch {
+                                    val backupResult = com.example.data.castle.CastleStreamBridge.resolveMovieBoxBackup(
+                                        anime = anime,
+                                        titleFallback = title,
+                                        seasonNumber = seasonNumber,
+                                        episodeNumber = episodeNumber,
+                                        audioLabelOverride = activeDubLanguage,
+                                        onStatusUpdate = { overlayStatusText = it }
+                                    )
+                                    isTryingMovieBoxBackup = false
+                                    if (backupResult != null && backupResult.url.isNotBlank()) {
+                                        directExtractResult = backupResult
+                                        overlayStepIndex = 3
+                                    } else {
+                                        backupErrorNote = "Full stream wasn't found on MovieBox backup either. Try retrying or switching audio/source."
+                                    }
+                                }
+                            },
+                            enabled = !isTryingMovieBoxBackup,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandRed,
+                                contentColor = LocalOnThemeColor.current
+                            ),
+                            modifier = Modifier.testTag("play_moviebox_backup_btn")
+                        ) {
+                            Text(
+                                text = when {
+                                    isTryingMovieBoxBackup -> "Loading MovieBox..."
+                                    isMovie -> "Play Full Movie (MovieBox)"
+                                    else -> "Play on MovieBox Backup"
+                                },
+                                color = LocalOnThemeColor.current,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (isCastlePreviewOnly && castlePreviewResult != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    haptic()
+                                    directExtractResult = castlePreviewResult
+                                    overlayStepIndex = 3
+                                },
+                                modifier = Modifier.testTag("watch_castle_preview_btn")
+                            ) {
+                                Text("Watch Castle Preview", color = PureWhite, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(
+                            onClick = {
+                                haptic()
+                                backupErrorNote = null
+                                reloadKey++
+                            },
+                            modifier = Modifier.testTag("retry_direct_stream_btn")
+                        ) {
+                            Text("Retry Castle", color = PureWhite.copy(alpha = 0.8f))
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                haptic()
+                                reloadKey++
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandRed,
+                                contentColor = LocalOnThemeColor.current
+                            ),
+                            modifier = Modifier.testTag("retry_direct_stream_btn")
+                        ) {
+                            Text("⚡ Retry Direct Stream", color = LocalOnThemeColor.current, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     TextButton(
                         onClick = { handleClose() },
                         modifier = Modifier.testTag("player_error_back_btn")

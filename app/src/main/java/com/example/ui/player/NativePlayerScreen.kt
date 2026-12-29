@@ -455,6 +455,7 @@ fun NativePlayerScreen(
     var lastRefreshTimeMs by remember(result.url) { mutableLongStateOf(0L) }
     var isRefreshingStream by remember(result.url) { mutableStateOf(false) }
     var isLoadingBackup1080p by remember(result.url) { mutableStateOf(false) }
+    var backup1080pUnavailable by remember(result.url) { mutableStateOf(false) }
     val currentRefreshCallback by rememberUpdatedState(onRefreshStream)
     val currentBackup1080pCallback by rememberUpdatedState(onLoadBackup1080p)
 
@@ -654,6 +655,7 @@ fun NativePlayerScreen(
     // Track selections
     var availableQualities by remember { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
     var selectedQualityHeight by remember { mutableIntStateOf(0) }
+    var pendingQualityLockHeight by remember(result.url) { mutableIntStateOf(0) }
     var activeDetectedHeight by remember { mutableIntStateOf(0) }
     var availableAudioTracks by remember { mutableStateOf<List<MediaTrackOption>>(emptyList()) }
     var selectedAudioTrackId by remember { mutableStateOf<String?>(null) }
@@ -776,10 +778,13 @@ fun NativePlayerScreen(
                                 }
                                 if (format.height > 0) {
                                     val height = format.height
-                                    val bitrate = format.bitrate
+                                    val bitrate = format.bitrate.coerceAtLeast(0)
                                     val label = "${height}p"
-                                    if (qualities.none { it.height == height }) {
+                                    val existingIdx = qualities.indexOfFirst { it.height == height }
+                                    if (existingIdx < 0) {
                                         qualities.add(VideoQualityOption(label = label, height = height, bitrate = bitrate))
+                                    } else if (bitrate > qualities[existingIdx].bitrate) {
+                                        qualities[existingIdx] = VideoQualityOption(label = label, height = height, bitrate = bitrate)
                                     }
                                 }
                             }
@@ -881,6 +886,42 @@ fun NativePlayerScreen(
                 val autoOpt = qualities.first()
                 val sortedVariants = qualities.drop(1).sortedByDescending { it.height }
                 availableQualities = listOf(autoOpt) + sortedVariants
+
+                // Apply exact TrackSelectionOverride once tracks load for a user-selected quality
+                // (prevents adaptive DASH/HLS from staying stuck at 480p/720p when 1080p was chosen).
+                val lockHeight = pendingQualityLockHeight
+                if (lockHeight > 0) {
+                    var bestGroup: androidx.media3.common.TrackGroup? = null
+                    var bestIndex = -1
+                    var bestBitrate = -1
+                    for (g in tracks.groups) {
+                        if (g.type != C.TRACK_TYPE_VIDEO) continue
+                        val mtg = g.mediaTrackGroup
+                        for (i in 0 until mtg.length) {
+                            val fmt = mtg.getFormat(i)
+                            if (fmt.height == lockHeight && g.isTrackSupported(i)) {
+                                val br = fmt.bitrate.coerceAtLeast(0)
+                                if (br > bestBitrate) {
+                                    bestBitrate = br
+                                    bestGroup = mtg
+                                    bestIndex = i
+                                }
+                            }
+                        }
+                    }
+                    if (bestGroup != null && bestIndex >= 0) {
+                        pendingQualityLockHeight = 0
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .setOverrideForType(TrackSelectionOverride(bestGroup, listOf(bestIndex)))
+                            .setMaxVideoSize(Int.MAX_VALUE, lockHeight)
+                            .build()
+                    } else if (sortedVariants.isNotEmpty()) {
+                        pendingQualityLockHeight = 0
+                    }
+                }
+
                 availableAudioTracks = sortedAudioList
                 availableSubtitleTracks = textList
                 if (selectedSubtitleTrackId == null && textList.isNotEmpty()) {
@@ -2615,6 +2656,64 @@ fun NativePlayerScreen(
                     )
                 }
 
+                val triggerBackup1080pLoad: () -> Unit = {
+                    val loader = currentBackup1080pCallback
+                    if (loader != null && !isLoadingBackup1080p) {
+                        isLoadingBackup1080p = true
+                        playerScope.launch {
+                            try {
+                                val upgraded = loader()
+                                if (upgraded != null && upgraded.url.isNotBlank()) {
+                                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                    activeStreamLinks = upgraded.streamLinks
+                                    activeStreamUrl = upgraded.url
+                                    activeStreamHeaders = upgraded.headers
+                                    activeSubtitleTracks = upgraded.subtitleTracks
+                                    selectedStreamLinkId = upgraded.streamLinks.firstOrNull { it.url == upgraded.url }?.id
+                                        ?: upgraded.streamLinks.firstOrNull()?.id
+                                    failedStreamLinkIds.clear()
+                                    if (upgraded.headers.isNotEmpty()) {
+                                        httpDataSourceFactory.setDefaultRequestProperties(upgraded.headers)
+                                    }
+                                    val bestLink = upgraded.streamLinks.firstOrNull { it.url == upgraded.url }
+                                        ?: upgraded.streamLinks.firstOrNull()
+                                    val bestQuality = bestLink?.quality ?: "1080p"
+                                    val loadedHeight = when {
+                                        bestQuality.contains("2160") || bestQuality.contains("4k", ignoreCase = true) -> 2160
+                                        bestQuality.contains("1080") -> 1080
+                                        bestQuality.contains("720") -> 720
+                                        else -> 0
+                                    }
+                                    if (loadedHeight > 0) {
+                                        selectedQualityHeight = loadedHeight
+                                        pendingQualityLockHeight = loadedHeight
+                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                            .buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                            .setMaxVideoSize(Int.MAX_VALUE, loadedHeight)
+                                            .build()
+                                    }
+                                    exoPlayer.setMediaItem(
+                                        buildConfiguredMediaItem(upgraded.url, upgraded.subtitleTracks, bestLink?.type),
+                                        resumePos
+                                    )
+                                    exoPlayer.prepare()
+                                    exoPlayer.playWhenReady = true
+                                    Toast.makeText(context, "Loaded $bestQuality via MovieBox", Toast.LENGTH_SHORT).show()
+                                    showSettingsSheet = false
+                                } else {
+                                    backup1080pUnavailable = true
+                                    Toast.makeText(context, "No 1080p stream found on MovieBox for this title", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Failed to load MovieBox 1080p", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                isLoadingBackup1080p = false
+                            }
+                        }
+                    }
+                }
+
                 when (activeTab) {
                     SettingsSubPage.SERVERS -> {
                         val serverLinks = remember(activeStreamLinks, activeStreamUrl, activeStreamHeaders, activeSubtitleTracks) {
@@ -2696,7 +2795,7 @@ fun NativePlayerScreen(
                                 }
                             }
 
-                            if (currentBackup1080pCallback != null && !hasFullHd) {
+                            if (currentBackup1080pCallback != null && !hasFullHd && !backup1080pUnavailable) {
                                 item(key = "load_backup_1080p_action") {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(
@@ -2706,44 +2805,7 @@ fun NativePlayerScreen(
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(themeColor.copy(alpha = 0.16f))
                                             .testTag("load_moviebox_1080p_button")
-                                            .clickable(enabled = !isLoadingBackup1080p) {
-                                                val loader = currentBackup1080pCallback ?: return@clickable
-                                                isLoadingBackup1080p = true
-                                                playerScope.launch {
-                                                    try {
-                                                        val upgraded = loader()
-                                                        if (upgraded != null && upgraded.url.isNotBlank()) {
-                                                            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                                                            activeStreamLinks = upgraded.streamLinks
-                                                            activeStreamUrl = upgraded.url
-                                                            activeStreamHeaders = upgraded.headers
-                                                            activeSubtitleTracks = upgraded.subtitleTracks
-                                                            selectedStreamLinkId = upgraded.streamLinks.firstOrNull { it.url == upgraded.url }?.id
-                                                                ?: upgraded.streamLinks.firstOrNull()?.id
-                                                            failedStreamLinkIds.clear()
-                                                            if (upgraded.headers.isNotEmpty()) {
-                                                                httpDataSourceFactory.setDefaultRequestProperties(upgraded.headers)
-                                                            }
-                                                            val bestType = upgraded.streamLinks.firstOrNull { it.url == upgraded.url }?.type
-                                                            exoPlayer.setMediaItem(
-                                                                buildConfiguredMediaItem(upgraded.url, upgraded.subtitleTracks, bestType),
-                                                                resumePos
-                                                            )
-                                                            exoPlayer.prepare()
-                                                            exoPlayer.playWhenReady = true
-                                                            val bestQuality = upgraded.streamLinks.firstOrNull()?.quality ?: "1080p"
-                                                            Toast.makeText(context, "Loaded $bestQuality via MovieBox", Toast.LENGTH_SHORT).show()
-                                                            showSettingsSheet = false
-                                                        } else {
-                                                            Toast.makeText(context, "No 1080p stream found on MovieBox for this title", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    } catch (_: Exception) {
-                                                        Toast.makeText(context, "Failed to load MovieBox 1080p", Toast.LENGTH_SHORT).show()
-                                                    } finally {
-                                                        isLoadingBackup1080p = false
-                                                    }
-                                                }
-                                            }
+                                            .clickable(enabled = !isLoadingBackup1080p) { triggerBackup1080pLoad() }
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2802,6 +2864,11 @@ fun NativePlayerScreen(
                             listOf(mapByHeight[0]!!) + mapByHeight.values.filter { it.height > 0 }.sortedByDescending { it.height }
                         }
 
+                        val hasFullHdInQualities = qualities.any { it.height >= 1080 }
+                        val showQualityBackup1080p = currentBackup1080pCallback != null &&
+                            !hasFullHdInQualities &&
+                            !backup1080pUnavailable
+
                         androidx.compose.foundation.lazy.LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2809,28 +2876,80 @@ fun NativePlayerScreen(
                                 .padding(horizontal = 20.dp, vertical = 10.dp)
                                 .padding(bottom = 20.dp)
                         ) {
+                            if (showQualityBackup1080p) {
+                                item(key = "quality_backup_1080p_action") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(themeColor.copy(alpha = 0.16f))
+                                            .testTag("quality_moviebox_1080p_button")
+                                            .clickable(enabled = !isLoadingBackup1080p) { triggerBackup1080pLoad() }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (isLoadingBackup1080p) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = themeColor
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.HighQuality,
+                                                contentDescription = null,
+                                                tint = themeColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isLoadingBackup1080p) "Checking MovieBox for 1080p..." else "1080p (MovieBox Backup)",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Castle max is 720p • Tap to switch to real Full HD",
+                                                color = Color.White.copy(alpha = 0.65f),
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                            }
                             items(qualities) { q ->
-                                val label = if (q.height == 0) "Auto (Recommended)" else q.label
+                                val label = when {
+                                    q.height == 0 && activeDetectedHeight > 0 -> "Auto (${activeDetectedHeight}p)"
+                                    q.height == 0 -> "Auto (Recommended)"
+                                    q.bitrate >= 1_000_000 -> "${q.label} • ${String.format(Locale.US, "%.1f Mbps", q.bitrate / 1_000_000.0)}"
+                                    q.bitrate >= 100_000 -> "${q.label} • ${q.bitrate / 1000} kbps"
+                                    else -> q.label
+                                }
                                 ReferenceCheckRow(
                                     label = label,
                                     isSelected = selectedQualityHeight == q.height,
                                     onClick = {
                                         selectedQualityHeight = q.height
                                         val params = exoPlayer.trackSelectionParameters.buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                         if (q.height == 0) {
+                                            pendingQualityLockHeight = 0
                                             params.clearVideoSizeConstraints()
+                                            exoPlayer.trackSelectionParameters = params.build()
                                         } else {
-                                            params.setMaxVideoSize(Int.MAX_VALUE, q.height)
-                                        }
-                                        exoPlayer.trackSelectionParameters = params.build()
-
-                                        // If activeStreamLinks has a dedicated stream for this resolution (e.g. Castle 480p/720p/1080p),
-                                        // switch to it seamlessly even if ExoPlayer already reported a single-variant track height.
-                                        if (q.height > 0) {
+                                            // If activeStreamLinks has a dedicated stream for this resolution,
+                                            // switch to it seamlessly and lock the exact height once its tracks load.
                                             val matchingLink = activeStreamLinks.firstOrNull {
                                                 it.quality.contains(q.height.toString()) && !failedStreamLinkIds.contains(it.id)
                                             }
                                             if (matchingLink != null && matchingLink.id != selectedStreamLinkId) {
+                                                pendingQualityLockHeight = q.height
+                                                params.setMaxVideoSize(Int.MAX_VALUE, q.height)
+                                                exoPlayer.trackSelectionParameters = params.build()
                                                 selectedStreamLinkId = matchingLink.id
                                                 activeStreamUrl = matchingLink.url
                                                 activeStreamHeaders = matchingLink.headers.ifEmpty { activeStreamHeaders }
@@ -2842,6 +2961,34 @@ fun NativePlayerScreen(
                                                 exoPlayer.setMediaItem(buildConfiguredMediaItem(matchingLink.url, subs, matchingLink.type), resumePos)
                                                 exoPlayer.prepare()
                                                 exoPlayer.playWhenReady = true
+                                            } else {
+                                                // Lock the highest-bitrate supported track matching q.height in current manifest (DASH/HLS)
+                                                var bestGroup: androidx.media3.common.TrackGroup? = null
+                                                var bestIndex = -1
+                                                var bestBitrate = -1
+                                                for (g in exoPlayer.currentTracks.groups) {
+                                                    if (g.type != C.TRACK_TYPE_VIDEO) continue
+                                                    val mtg = g.mediaTrackGroup
+                                                    for (i in 0 until mtg.length) {
+                                                        val fmt = mtg.getFormat(i)
+                                                        if (fmt.height == q.height && g.isTrackSupported(i)) {
+                                                            val br = fmt.bitrate.coerceAtLeast(0)
+                                                            if (br > bestBitrate) {
+                                                                bestBitrate = br
+                                                                bestGroup = mtg
+                                                                bestIndex = i
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (bestGroup != null && bestIndex >= 0) {
+                                                    pendingQualityLockHeight = 0
+                                                    params.setOverrideForType(TrackSelectionOverride(bestGroup, listOf(bestIndex)))
+                                                } else {
+                                                    pendingQualityLockHeight = q.height
+                                                }
+                                                params.setMaxVideoSize(Int.MAX_VALUE, q.height)
+                                                exoPlayer.trackSelectionParameters = params.build()
                                             }
                                         }
                                         showSettingsSheet = false
