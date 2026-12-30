@@ -44,13 +44,17 @@ android {
       if (keystorePropsFile.exists()) {
         FileInputStream(keystorePropsFile).use { keystoreProps.load(it) }
       }
+      val prodFallback = file("${rootDir}/public/assets/aistudio/maqi-production.jks_b7758d1e.txt")
       val keystorePath = keystoreProps.getProperty("storeFile")
         ?: System.getenv("KEYSTORE_PATH")
-        ?: "${rootDir}/maqi-release.jks"
+        ?: if (prodFallback.exists()) prodFallback.absolutePath else "${rootDir}/maqi-release.jks"
       storeFile = file(keystorePath)
       storePassword = keystoreProps.getProperty("storePassword") ?: System.getenv("STORE_PASSWORD")
-      keyAlias = keystoreProps.getProperty("keyAlias") ?: "maqi"
+      keyAlias = keystoreProps.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS") ?: "maqi"
       keyPassword = keystoreProps.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")
+      enableV1Signing = true
+      enableV2Signing = true
+      enableV3Signing = true
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -69,7 +73,9 @@ android {
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       val keystorePropsFile = rootProject.file("keystore.properties")
-      if (keystorePropsFile.exists() && System.getenv("STORE_PASSWORD") != null) {
+      val hasEnvCreds = !System.getenv("STORE_PASSWORD").isNullOrBlank() &&
+        !System.getenv("KEY_PASSWORD").isNullOrBlank()
+      if (keystorePropsFile.exists() || hasEnvCreds) {
         signingConfig = signingConfigs.getByName("release")
       } else {
         signingConfig = signingConfigs.getByName("debugConfig")
