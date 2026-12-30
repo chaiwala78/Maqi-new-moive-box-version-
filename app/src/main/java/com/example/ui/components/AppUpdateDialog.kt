@@ -79,28 +79,7 @@ fun AppUpdateDialog(
         // Intercept back on forced update or active download
     }
 
-    // Parse bullet points from changelog
-    val bulletList = remember(updateInfo.changelog) {
-        val lines = updateInfo.changelog.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-        if (lines.isNotEmpty()) {
-            lines.map { line ->
-                when {
-                    line.startsWith("•") -> line.substring(1).trim()
-                    line.startsWith("-") -> line.substring(1).trim()
-                    line.startsWith("*") -> line.substring(1).trim()
-                    else -> line
-                }
-            }
-        } else {
-            listOf(
-                "Faster playback performance and improved stability.",
-                "Custom themes, visual enhancements, and smoother animations.",
-                "Bug fixes and security updates."
-            )
-        }
-    }
+    // Changelog is rendered directly with MaQiChangelogMarkdown below.
 
     Dialog(
         onDismissRequest = {
@@ -234,28 +213,10 @@ fun AppUpdateDialog(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        bulletList.forEach { bullet ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Text(
-                                    text = "•",
-                                    color = themeColor.copy(alpha = 0.9f),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = bullet,
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.5.sp
-                                )
-                            }
-                        }
+                        MaQiChangelogMarkdown(
+                            markdown = updateInfo.changelog,
+                            accentColor = themeColor
+                        )
                     }
                 }
 

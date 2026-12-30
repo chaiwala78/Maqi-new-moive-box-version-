@@ -160,7 +160,7 @@ fun AnimeWorkerDetailsScreen(
     }
 
     val dynamicServerList = remember {
-        listOf("MaQi HD")
+        listOf("Mochi", "Kuro")
     }
 
     var selectedServer by remember(dynamicServerList) { mutableStateOf(dynamicServerList.firstOrNull() ?: "Server 1") }
@@ -340,6 +340,9 @@ fun AnimeWorkerDetailsScreen(
     var isExtractingStream by remember { mutableStateOf(false) }
     var extractedResult by remember { mutableStateOf<ExtractResult?>(null) }
     var extractionFailed by remember { mutableStateOf(false) }
+    var failedErrorMessage by remember(anime.id, selectedSeasonNumber, selectedEpisodeNumber) { mutableStateOf<String?>(null) }
+    var failedIsCastlePreviewOnly by remember(anime.id, selectedSeasonNumber, selectedEpisodeNumber) { mutableStateOf(false) }
+    var failedCastlePreviewResult by remember(anime.id, selectedSeasonNumber, selectedEpisodeNumber) { mutableStateOf<ExtractResult?>(null) }
     var showAdGateDialog by remember { mutableStateOf(false) }
     var adUnlockTrigger by remember { mutableIntStateOf(0) }
     var isLockedByAdGate by remember(anime.id, selectedSeasonNumber, selectedEpisodeNumber, matchingOfflineAnimeDownload?.id, adUnlockTrigger) {
@@ -416,9 +419,15 @@ fun AnimeWorkerDetailsScreen(
         if (mbResult != null && mbResult.url.isNotBlank()) {
             extractedResult = mbResult
             extractionFailed = false
+            failedErrorMessage = null
+            failedIsCastlePreviewOnly = false
+            failedCastlePreviewResult = null
         } else {
             extractedResult = null
             extractionFailed = true
+            failedErrorMessage = com.example.data.castle.CastleStreamBridge.lastErrorMessage
+            failedIsCastlePreviewOnly = com.example.data.castle.CastleStreamBridge.lastErrorIsPreviewOnly
+            failedCastlePreviewResult = com.example.data.castle.CastleStreamBridge.lastPreviewResult
         }
         isExtractingStream = false
     }
@@ -638,16 +647,28 @@ fun AnimeWorkerDetailsScreen(
                                     tint = PureWhite
                                 )
                             }
-                            Text(
-                                text = if (isMovie) anime.displayTitle else "Season $selectedSeasonNumber • Episode $selectedEpisodeNumber",
-                                color = PureWhite.copy(alpha = 0.9f),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = MazzardFontFamily,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = anime.displayTitle,
+                                    color = PureWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = MazzardFontFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!isMovie) {
+                                    Text(
+                                        text = "Season $selectedSeasonNumber • Episode $selectedEpisodeNumber",
+                                        color = PureWhite.copy(alpha = 0.72f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = MazzardFontFamily,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
                         Column(
@@ -726,16 +747,32 @@ fun AnimeWorkerDetailsScreen(
                                     tint = PureWhite
                                 )
                             }
-                            Text(
-                                text = if (isMovie) anime.displayTitle else "Season $selectedSeasonNumber • Episode $selectedEpisodeNumber",
-                                color = PureWhite.copy(alpha = 0.9f),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = MazzardFontFamily,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(end = 12.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    text = anime.displayTitle,
+                                    color = PureWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = MazzardFontFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!isMovie) {
+                                    Text(
+                                        text = "Season $selectedSeasonNumber • Episode $selectedEpisodeNumber",
+                                        color = PureWhite.copy(alpha = 0.72f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = MazzardFontFamily,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
                         Column(
@@ -819,11 +856,52 @@ fun AnimeWorkerDetailsScreen(
                         isFullscreen = isFullscreen,
                         onToggleFullscreen = { isFullscreen = !isFullscreen },
                         externalServers = dynamicServerList,
-                        selectedExternalServer = selectedServer,
+                        selectedExternalServer = if (streamRes.sourceName.contains("Castle", ignoreCase = true)) "Kuro" else "Mochi",
                         onSelectExternalServer = { srv ->
-                            selectedServer = srv
-                            reloadKey++
-                            MaQiToaster.info("Switched to $srv")
+                            val currentLabel = if (streamRes.sourceName.contains("Castle", ignoreCase = true)) "Kuro" else "Mochi"
+                            if (srv != currentLabel) {
+                                MaQiToaster.info("Switching to $srv...")
+                                coroutineScope.launch {
+                                    val isCastleItem = com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id) ||
+                                        anime.rawId?.startsWith("castle_") == true
+                                    val switched = withContext(Dispatchers.IO) {
+                                        try {
+                                            if (srv == "Kuro") {
+                                                com.example.data.castle.CastleStreamBridge.resolveToExtractResult(
+                                                    localId = if (isCastleItem) anime.id else 0,
+                                                    anime = if (isCastleItem) anime else anime.copy(id = 0, rawId = null),
+                                                    titleFallback = anime.displayTitle,
+                                                    seasonNumber = selectedSeasonNumber,
+                                                    episodeNumber = selectedEpisodeNumber
+                                                )
+                                            } else {
+                                                com.example.data.castle.CastleStreamBridge.resolveMovieBoxBackup(
+                                                    anime = anime,
+                                                    titleFallback = anime.displayTitle,
+                                                    seasonNumber = selectedSeasonNumber,
+                                                    episodeNumber = selectedEpisodeNumber
+                                                )
+                                            }
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                    if (switched != null && switched.url.isNotBlank()) {
+                                        selectedServer = srv
+                                        extractedResult = switched
+                                        extractionFailed = false
+                                        MaQiToaster.success("Switched to $srv")
+                                    } else {
+                                        val reason = if (srv == "Kuro") {
+                                            com.example.data.castle.CastleStreamBridge.lastErrorMessage?.takeIf { it.isNotBlank() }
+                                                ?: "Unavailable on Kuro"
+                                        } else {
+                                            "Unavailable on Mochi"
+                                        }
+                                        MaQiToaster.warning("$srv: $reason")
+                                    }
+                                }
+                            }
                         },
                         audioDubs = movieBoxDubs,
                         selectedAudioDubSubjectId = anime.rawId.orEmpty(),
@@ -844,7 +922,11 @@ fun AnimeWorkerDetailsScreen(
                             MaQiToaster.warning("Stream hiccup — reloading HD stream...")
                             reloadKey++
                         },
-                        onLoadBackup1080p = if (com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id) || anime.rawId?.startsWith("castle_") == true) {
+                        onLoadBackup1080p = if (
+                            com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id) ||
+                            anime.rawId?.startsWith("castle_") == true ||
+                            streamRes.sourceName.contains("Castle", ignoreCase = true)
+                        ) {
                             {
                                 com.example.data.castle.CastleStreamBridge.fetchMovieBoxUpgrade(
                                     primary = streamRes,
@@ -879,47 +961,171 @@ fun AnimeWorkerDetailsScreen(
                             )
                         }
 
+                        val activeMode = com.example.data.castle.ContentSourceManager.mode.value
+                        val isCastleAnime = com.example.data.castle.CastleCatalogBridge.isCastleId(anime.id) ||
+                            anime.rawId?.startsWith("castle_") == true
+                        val showMovieBoxBackupAction = isCastleAnime || activeMode == com.example.data.castle.ContentSourceMode.CASTLE
+                        var isTryingMovieBoxBackup by remember(anime.id, selectedSeasonNumber, selectedEpisodeNumber) { mutableStateOf(false) }
+                        var backupErrorNote by remember(anime.id, selectedSeasonNumber, selectedEpisodeNumber) { mutableStateOf<String?>(null) }
+
+                        val errorTitle = when {
+                            failedIsCastlePreviewOnly && showMovieBoxBackupAction -> "Preview Only on Kuro"
+                            showMovieBoxBackupAction && activeMode == com.example.data.castle.ContentSourceMode.CASTLE -> "Unavailable on Kuro"
+                            activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX -> "Unavailable on Mochi"
+                            else -> "Direct HD Stream Unavailable"
+                        }
+                        val errorDesc = when {
+                            backupErrorNote != null -> backupErrorNote!!
+                            failedIsCastlePreviewOnly && showMovieBoxBackupAction ->
+                                "Preview only. Play full on Mochi."
+                            showMovieBoxBackupAction && !failedErrorMessage.isNullOrBlank() ->
+                                "$failedErrorMessage."
+                            activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX ->
+                                "Unavailable on Mochi."
+                            else -> "Tap Reload to retry."
+                        }
+
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .padding(16.dp)
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Refresh,
+                                imageVector = if (failedIsCastlePreviewOnly) Icons.Filled.LockOpen else Icons.Filled.Refresh,
                                 contentDescription = null,
                                 tint = themeColor,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(26.dp)
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Direct HD Stream Unavailable",
+                                text = errorTitle,
                                 color = PureWhite,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = MazzardFontFamily
+                                fontFamily = MazzardFontFamily,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "Tap Reload to try connecting again.",
+                                text = errorDesc,
                                 color = LightGreyText,
-                                fontSize = 11.sp,
-                                fontFamily = MazzardFontFamily
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                fontFamily = MazzardFontFamily,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            Button(
-                                onClick = {
-                                    triggerHaptic()
-                                    extractionFailed = false
-                                    reloadKey++
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = themeColor, contentColor = onThemeColor),
-                                shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("anime_reload_stream_btn")
-                            ) {
-                                Text("Reload Stream", color = onThemeColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            if (showMovieBoxBackupAction) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            if (isTryingMovieBoxBackup) return@Button
+                                            triggerHaptic()
+                                            backupErrorNote = null
+                                            isTryingMovieBoxBackup = true
+                                            coroutineScope.launch {
+                                                val backupResult = withContext(Dispatchers.IO) {
+                                                    try {
+                                                        com.example.data.castle.CastleStreamBridge.resolveMovieBoxBackup(
+                                                            anime = anime,
+                                                            titleFallback = anime.displayTitle,
+                                                            seasonNumber = selectedSeasonNumber,
+                                                            episodeNumber = selectedEpisodeNumber
+                                                        )
+                                                    } catch (_: Exception) {
+                                                        null
+                                                    }
+                                                }
+                                                isTryingMovieBoxBackup = false
+                                                if (backupResult != null && backupResult.url.isNotBlank()) {
+                                                    extractedResult = backupResult
+                                                    extractionFailed = false
+                                                } else {
+                                                    backupErrorNote = "Not on Mochi either."
+                                                }
+                                            }
+                                        },
+                                        enabled = !isTryingMovieBoxBackup,
+                                        colors = ButtonDefaults.buttonColors(containerColor = themeColor, contentColor = onThemeColor),
+                                        shape = RoundedCornerShape(16.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .testTag("anime_play_moviebox_backup_btn")
+                                    ) {
+                                        Text(
+                                            text = if (isTryingMovieBoxBackup) "Loading..." else "Play on Mochi",
+                                            color = onThemeColor,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = MazzardFontFamily
+                                        )
+                                    }
+                                    if (failedIsCastlePreviewOnly && failedCastlePreviewResult != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                triggerHaptic()
+                                                extractedResult = failedCastlePreviewResult
+                                                extractionFailed = false
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.28f)),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("anime_watch_castle_preview_btn")
+                                        ) {
+                                            Text(
+                                                text = "Preview",
+                                                color = PureWhite,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        }
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        triggerHaptic()
+                                        backupErrorNote = null
+                                        extractionFailed = false
+                                        reloadKey++
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .testTag("anime_reload_stream_btn")
+                                ) {
+                                    Text(
+                                        text = "Retry Kuro",
+                                        color = PureWhite.copy(alpha = 0.72f),
+                                        fontSize = 11.sp,
+                                        fontFamily = MazzardFontFamily
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        triggerHaptic()
+                                        extractionFailed = false
+                                        reloadKey++
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = themeColor, contentColor = onThemeColor),
+                                    shape = RoundedCornerShape(16.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("anime_reload_stream_btn")
+                                ) {
+                                    Text("Reload Stream", color = onThemeColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -1370,21 +1576,86 @@ fun AnimeWorkerDetailsScreen(
                                 }
                             }
 
-                            // 6-Column Episodes Grid
+                            // 6-Column Episodes Grid with range chips for long seasons (> 24 episodes)
                             val resumeEpNum = continueWatchingItem?.episodeNumber ?: 0
                             val isResumeNearlyDone = continueWatchingItem != null &&
                                 continueWatchingItem.totalSeconds > 0 &&
                                 (continueWatchingItem.progressSeconds.toFloat() / continueWatchingItem.totalSeconds.toFloat()) >= 0.90f
-                            val displayedEpisodes = remember(activeEpisodes, isAnimeEpisodeOrderDescending, resumeEpNum) {
-                                val ordered = if (isAnimeEpisodeOrderDescending) activeEpisodes.reversed() else activeEpisodes
-                                if (ordered.size <= 24) ordered else {
-                                    // Smart window centered around the resume/next unwatched episode
-                                    val targetEp = if (isResumeNearlyDone && resumeEpNum > 0) resumeEpNum + 1 else resumeEpNum
-                                    val idx = ordered.indexOfFirst { it == targetEp }.takeIf { it >= 0 } ?: 0
-                                    val start = ((idx / 6) * 6).coerceIn(0, (ordered.size - 24).coerceAtLeast(0))
-                                    ordered.subList(start, (start + 24).coerceAtMost(ordered.size))
+                            val orderedEpisodes = remember(activeEpisodes, isAnimeEpisodeOrderDescending) {
+                                if (isAnimeEpisodeOrderDescending) activeEpisodes.reversed() else activeEpisodes
+                            }
+                            val episodeChunks = remember(orderedEpisodes) {
+                                orderedEpisodes.chunked(24)
+                            }
+                            val initialRangeIndex = remember(anime.id, selectedSeasonNumber, orderedEpisodes, resumeEpNum, isResumeNearlyDone) {
+                                if (episodeChunks.size <= 1) 0 else {
+                                    val targetEp = when {
+                                        selectedEpisodeNumber > 0 -> selectedEpisodeNumber
+                                        isResumeNearlyDone && resumeEpNum > 0 -> resumeEpNum + 1
+                                        else -> resumeEpNum
+                                    }
+                                    episodeChunks.indexOfFirst { chunk -> targetEp in chunk }.coerceAtLeast(0)
                                 }
                             }
+                            var selectedRangeIndex by remember(anime.id, selectedSeasonNumber, isAnimeEpisodeOrderDescending, episodeChunks.size) {
+                                mutableIntStateOf(initialRangeIndex)
+                            }
+                            val rangeChipsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                            LaunchedEffect(selectedEpisodeNumber, episodeChunks) {
+                                if (episodeChunks.size > 1) {
+                                    val matchingIdx = episodeChunks.indexOfFirst { selectedEpisodeNumber in it }
+                                    if (matchingIdx >= 0 && matchingIdx != selectedRangeIndex) {
+                                        selectedRangeIndex = matchingIdx
+                                    }
+                                }
+                            }
+                            LaunchedEffect(selectedRangeIndex, episodeChunks.size) {
+                                if (episodeChunks.size > 1 && selectedRangeIndex in episodeChunks.indices) {
+                                    rangeChipsListState.animateScrollToItem(selectedRangeIndex)
+                                }
+                            }
+                            if (episodeChunks.size > 1) {
+                                LazyRow(
+                                    state = rangeChipsListState,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(episodeChunks.size) { rangeIdx ->
+                                        val chunk = episodeChunks[rangeIdx]
+                                        val firstEp = chunk.first()
+                                        val lastEp = chunk.last()
+                                        val rangeLabel = if (firstEp == lastEp) "$firstEp" else "$firstEp–$lastEp"
+                                        val isRangeSelected = rangeIdx == selectedRangeIndex
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isRangeSelected) themeColor.copy(alpha = 0.22f) else Color(0xFF14141E))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isRangeSelected) themeColor else Color(0xFF262634),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .bouncyClickable(pressedScale = 0.94f) {
+                                                    selectedRangeIndex = rangeIdx
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = rangeLabel,
+                                                color = if (isRangeSelected) themeColor else Color(0xFFB8B8C8),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isRangeSelected) FontWeight.Bold else FontWeight.Medium,
+                                                fontFamily = MazzardFontFamily
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            val displayedEpisodes = episodeChunks.getOrElse(selectedRangeIndex) { orderedEpisodes }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1666,7 +1937,7 @@ fun AnimeWorkerDetailsScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Report streaming server issues or sound playback for ${anime.displayTitle}:",
+                            text = "Report an issue for ${anime.displayTitle}:",
                             color = Color(0xFFB0B0B8),
                             fontSize = 13.sp,
                             fontFamily = MazzardFontFamily

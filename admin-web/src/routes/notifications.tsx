@@ -68,7 +68,7 @@ const TEMPLATES = [
   },
   {
     name: "App Update Available",
-    title: "MaQi v1.1 Update Available! 🚀",
+    title: "MaQi v1.6 Update Available! 🚀",
     body: "Smoother playback, new anime servers, and improved status bar. Tap to update now.",
     imageUrl: "",
     type: "update",
@@ -80,7 +80,7 @@ const TEMPLATES = [
     body: "Join our official discussion community and vote for the next Hindi-dubbed releases.",
     imageUrl: "",
     type: "announcement",
-    url: "https://t.me/maqi_anime",
+    url: "https://t.me/maQigc",
   },
 ];
 

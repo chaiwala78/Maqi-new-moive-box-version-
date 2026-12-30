@@ -106,15 +106,46 @@ fun HomeHeroCarousel(
         onPromoClick(url ?: "")
     }
 
+    val displayList = remember(featuredList) {
+        val hasRemoteTelegram = featuredList.any { item ->
+            item.isPromo && (
+                item.title.english?.contains("telegram", ignoreCase = true) == true ||
+                    item.promoClickUrl?.contains("t.me", ignoreCase = true) == true
+                )
+        }
+        if (hasRemoteTelegram) {
+            featuredList
+        } else {
+            featuredList + Anime(
+                id = -909001,
+                title = com.example.data.model.AnimeTitle(
+                    romaji = "Join Our Telegram",
+                    english = "Join Our Telegram"
+                ),
+                coverImage = com.example.data.model.CoverImage(),
+                bannerImage = null,
+                description = "Requests & instant updates",
+                seasonYear = null,
+                episodes = null,
+                duration = null,
+                averageScore = null,
+                genres = emptyList(),
+                status = "PROMO",
+                isPromo = true,
+                promoClickUrl = com.example.data.AppShareConfig.telegramUrl.ifBlank { "https://t.me/maQigc" }
+            )
+        }
+    }
+
     val pageCount = Int.MAX_VALUE
-    val initialPage = pageCount / 2 - (pageCount / 2 % featuredList.size)
+    val initialPage = pageCount / 2 - (pageCount / 2 % displayList.size)
 
     val pagerState = rememberPagerState(
         initialPage = initialPage,
         pageCount = { pageCount }
     )
 
-    LaunchedEffect(featuredList) {
+    LaunchedEffect(displayList) {
         while (true) {
             delay(4500)
             if (!pagerState.isScrollInProgress) {
@@ -131,13 +162,15 @@ fun HomeHeroCarousel(
     ) {
         // Edge-to-edge Background Image with smooth Crossfade + Parallax + Elastic Stretch
         val currentActualPage by remember {
-            derivedStateOf { pagerState.currentPage % featuredList.size }
+            derivedStateOf { pagerState.currentPage % displayList.size }
         }
+        val isLocalTelegramSlide = displayList.getOrNull(currentActualPage)?.id == -909001
 
-        val activeHeroImageUrl = remember(currentActualPage, featuredList) {
-            val media = featuredList.getOrNull(currentActualPage)
+        val activeHeroImageUrl = remember(currentActualPage, displayList) {
+            val media = displayList.getOrNull(currentActualPage)
             when {
                 media == null -> null
+                media.id == -909001 -> null
                 !media.bannerImage.isNullOrBlank() -> media.bannerImage
                 else -> media.coverImage.displayImage.takeIf { it.isNotBlank() }
             }
@@ -163,7 +196,7 @@ fun HomeHeroCarousel(
                 },
             label = "home_hero_backdrop_crossfade"
         ) { pageIndex ->
-            val media = featuredList.getOrNull(pageIndex)
+            val media = displayList.getOrNull(pageIndex)
             if (media != null) {
                 val imageUrl = if (!media.bannerImage.isNullOrBlank()) media.bannerImage else media.coverImage.displayImage
                 Box(
@@ -177,13 +210,23 @@ fun HomeHeroCarousel(
                             }
                         }
                 ) {
-                    AsyncImage(
-                        model = imageUrl,
-                        contentDescription = if (media.isPromo) "Promo Banner" else media.displayTitle,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.Center
-                    )
+                    if (media.id == -909001) {
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(id = R.drawable.maqi_telegram_hero_banner),
+                            contentDescription = "Join Our Telegram Channel",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center
+                        )
+                    } else {
+                        AsyncImage(
+                            model = imageUrl,
+                            contentDescription = if (media.isPromo) "Promo Banner" else media.displayTitle,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center
+                        )
+                    }
                 }
             }
         }
@@ -218,22 +261,30 @@ fun HomeHeroCarousel(
             )
         }
 
-        // Cinematic soft bottom gradient overlay
+        // Cinematic soft bottom gradient overlay (lighter on local Telegram poster so JOIN NOW stays bright)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(120.dp)
+                .height(if (isLocalTelegramSlide) 64.dp else 120.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            PureBlack.copy(alpha = 0.12f),
-                            PureBlack.copy(alpha = 0.35f),
-                            PureBlack.copy(alpha = 0.70f),
-                            PureBlack.copy(alpha = 0.95f),
-                            PureBlack
-                        )
+                        colors = if (isLocalTelegramSlide) {
+                            listOf(
+                                Color.Transparent,
+                                PureBlack.copy(alpha = 0.42f),
+                                PureBlack
+                            )
+                        } else {
+                            listOf(
+                                Color.Transparent,
+                                PureBlack.copy(alpha = 0.12f),
+                                PureBlack.copy(alpha = 0.35f),
+                                PureBlack.copy(alpha = 0.70f),
+                                PureBlack.copy(alpha = 0.95f),
+                                PureBlack
+                            )
+                        }
                     )
                 )
         )
@@ -248,14 +299,40 @@ fun HomeHeroCarousel(
             contentPadding = PaddingValues(start = 16.dp, end = 72.dp),
             pageSpacing = 12.dp
         ) { page ->
-            val actualPage = page % featuredList.size
-            val media = featuredList[actualPage]
+            val actualPage = page % displayList.size
+            val media = displayList[actualPage]
 
             val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).let { abs(it) }
             val cardScale = (1f - (pageOffset * 0.05f)).coerceIn(0.92f, 1f)
             val cardAlpha = (1f - (pageOffset * 0.25f)).coerceIn(0.70f, 1f)
 
-            if (media.isPromo) {
+            if (media.id == -909001) {
+                // Keep the custom Telegram poster clean — show just a subtle swipe indicator pill at the bottom
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .graphicsLayer {
+                            scaleX = cardScale
+                            scaleY = cardScale
+                            alpha = cardAlpha
+                        }
+                        .clickable { handlePromoClick(media.promoClickUrl) },
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Text(
+                        text = "${actualPage + 1} / ${displayList.size}  •  Tap banner to join",
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = MazzardFontFamily,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            } else if (media.isPromo) {
                 val promoTitle = media.title.english?.takeIf { it.isNotBlank() }
                 if (promoTitle != null) {
                     val isTelegram = promoTitle.contains("telegram", ignoreCase = true) ||

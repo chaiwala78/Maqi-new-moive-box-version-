@@ -37,6 +37,9 @@ import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
+import com.example.ui.components.MaQiSwipeAction
+import com.example.ui.components.MaQiSwipeActionsBox
+import com.example.ui.components.maqiEdgeBounce
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -536,6 +539,7 @@ fun WatchlistScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxSize()
+                            .maqiEdgeBounce()
                             .testTag("watchlist_list_$page")
                     ) {
                         items(uniqueFiltered, key = { it.id }) { item ->
@@ -551,14 +555,25 @@ fun WatchlistScreen(
                                 accentColor = themeColor,
                                 modifier = Modifier.animateItem()
                             ) {
-                                WatchlistItemCard(
-                                    item = item,
-                                    onClick = { onAnimeClick(item.id) },
-                                    onRemove = { itemToRemove = item },
-                                    onMarkCompleted = { itemToMarkCompleted = item },
-                                    onProgressChange = { onProgressChange(item.id, it) },
-                                    onPlayClick = { onPlayCustomStream(item) }
-                                )
+                                com.example.ui.components.MaQiSwipeActionsBox(
+                                    actions = listOf(
+                                        com.example.ui.components.MaQiSwipeAction(
+                                            label = "Remove",
+                                            icon = Icons.Outlined.Delete,
+                                            backgroundColor = Color(0xFFDC2626),
+                                            onAction = { itemToRemove = item }
+                                        )
+                                    )
+                                ) {
+                                    WatchlistItemCard(
+                                        item = item,
+                                        onClick = { onAnimeClick(item.id) },
+                                        onRemove = { itemToRemove = item },
+                                        onMarkCompleted = { itemToMarkCompleted = item },
+                                        onProgressChange = { onProgressChange(item.id, it) },
+                                        onPlayClick = { onPlayCustomStream(item) }
+                                    )
+                                }
                             }
                         }
                     }

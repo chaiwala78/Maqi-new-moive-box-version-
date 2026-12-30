@@ -37,22 +37,46 @@ import javax.crypto.spec.SecretKeySpec
 object CastleClient {
     private const val TAG = "CastleClient"
 
-    private val BASE_URLS = listOf(
-        "https://api.hwnou.com",
-        "https://api.flucn.com",
-        "https://api.fszcxy.com",
-        "https://api.castlemov.in"
-    )
+    // Runtime XOR-masked constants (keeps Castle hosts, paths & key suffixes out of plain DEX strings)
+    private fun d(arr: IntArray): String {
+        val out = ByteArray(arr.size)
+        for (i in arr.indices) {
+            out[i] = ((arr[i] xor ((i * 19 + 0x5A) and 0xFF) xor 0xA7) and 0xFF).toByte()
+        }
+        return String(out, Charsets.UTF_8)
+    }
+
+    private val M_H0 = intArrayOf(149, 190, 83, 68, 114, 36, 68, 87, 52, 210, 214, 162, 241, 129, 173, 191, 88, 20, 116, 11, 28)
+    private val M_H1 = intArrayOf(149, 190, 83, 68, 114, 36, 68, 87, 52, 210, 214, 162, 255, 154, 182, 179, 67, 20, 116, 11, 28)
+    private val M_H2 = intArrayOf(149, 190, 83, 68, 114, 36, 68, 87, 52, 210, 214, 162, 255, 133, 185, 179, 85, 67, 57, 7, 30, 35)
+    private val M_H3 = intArrayOf(149, 190, 83, 68, 114, 36, 68, 87, 52, 210, 214, 162, 250, 151, 176, 164, 65, 95, 122, 11, 7, 96, 50, 198)
+    private val M_PKG = intArrayOf(158, 165, 74, 26, 100, 102, 31, 29, 39, 204, 222, 224, 183, 149, 162, 163, 89, 86, 114)
+    private val M_P_KEY1 = intArrayOf(210, 188, 23, 26, 48, 49, 24, 1, 38, 214, 218, 225, 182, 145, 166, 164, 126, 95, 116, 17, 3, 39, 47, 209, 206, 247, 150, 211, 248)
+    private val M_P_KEY6 = intArrayOf(210, 188, 23, 26, 48, 49, 24, 1, 38, 214, 218, 225, 182, 145, 166, 164, 126, 95, 116, 17, 3, 39, 47, 209, 206, 247, 150, 211, 255)
+    private val M_P_HOME2 = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 141, 162, 168, 216, 242, 255, 78, 91, 99, 1, 22, 33, 41, 209, 170, 250, 128, 145, 172, 20)
+    private val M_P_HOME = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 143, 162, 168, 217, 160, 177, 89, 95, 112, 11, 3, 55, 116, 192, 234, 255, 138)
+    private val M_P_CAT = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 143, 162, 168, 217, 160, 177, 89, 95, 112, 11, 3, 55, 116, 207, 224, 230, 172, 157, 189, 67, 84, 111, 111, 19, 4, 59, 207, 202, 238, 246, 129)
+    private val M_P_COND = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 142, 162, 168, 216, 243, 255, 64, 85, 97, 13, 20, 97, 60, 205, 241, 223, 128, 138, 160, 67, 113, 121, 78, 15, 38, 38, 194, 214, 200, 247, 155, 166, 182, 88, 80, 121, 13)
+    private val M_P_SEARCH = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 142, 162, 168, 216, 243, 255, 64, 85, 97, 13, 20, 97, 40, 205, 228, 224, 140, 148, 139, 95, 120, 101, 100, 29, 40, 38, 197)
+    private val M_P_REC = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 143, 162, 168, 217, 174, 191, 91, 83, 114, 75, 22, 43, 47, 250, 224, 241, 128, 145, 164, 67, 93, 100)
+    private val M_P_MOVIE = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 142, 162, 160, 216, 250, 255, 64, 85, 97, 13, 20)
+    private val M_P_VIDEO2 = intArrayOf(155, 163, 75, 89, 44, 127, 27, 17, 122, 212, 141, 162, 169, 216, 244, 255, 64, 85, 97, 13, 20, 97, 60, 205, 241, 196, 134, 152, 172, 73, 1)
+
+    private val BASE_URLS: List<String> by lazy { listOf(d(M_H0), d(M_H1), d(M_H2), d(M_H3)) }
 
     private const val CHANNEL = "IndiaA"
     private const val CLIENT_TYPE = "1"
     private const val LANG = "en-US"
-    private const val PACKAGE_NAME = "com.external.castle"
+    private val PACKAGE_NAME: String by lazy { d(M_PKG) }
     private const val DEFAULT_UA = "okhttp/4.9.0"
     private const val CLIENT_SIGNATURE = "maqi_android"
 
-    private val KEY_SUFFIX_MOBILE = "T!BgJB".toByteArray(Charsets.UTF_8)
-    private val KEY_SUFFIX_TV = "w4rQ=n".toByteArray(Charsets.UTF_8)
+    private val KEY_SUFFIX_MOBILE: ByteArray by lazy {
+        com.example.data.security.MaQiNativeGuard.getCastleMobSuffix().toByteArray(Charsets.UTF_8)
+    }
+    private val KEY_SUFFIX_TV: ByteArray by lazy {
+        com.example.data.security.MaQiNativeGuard.getCastleTvSuffix().toByteArray(Charsets.UTF_8)
+    }
 
     val KNOWN_LANGUAGE_IDS = mapOf(
         "english" to "1003",
@@ -100,7 +124,7 @@ object CastleClient {
 
         for (host in BASE_URLS) {
             try {
-                val mobileUrl = "$host/v0.1/system/getSecurityKey/1?channel=$CHANNEL&clientType=$CLIENT_TYPE&lang=$LANG"
+                val mobileUrl = "$host${d(M_P_KEY1)}?channel=$CHANNEL&clientType=$CLIENT_TYPE&lang=$LANG"
                 val mobileReq = Request.Builder()
                     .url(mobileUrl)
                     .header("User-Agent", DEFAULT_UA)
@@ -124,7 +148,7 @@ object CastleClient {
 
                 // Best-effort TV key for endpoints that respond with clientType=6 encryption
                 try {
-                    val tvUrl = "$host/v0.1/system/getSecurityKey/6?channel=$CHANNEL&clientType=6&lang=$LANG"
+                    val tvUrl = "$host${d(M_P_KEY6)}?channel=$CHANNEL&clientType=6&lang=$LANG"
                     val tvReq = Request.Builder()
                         .url(tvUrl)
                         .header("User-Agent", DEFAULT_UA)
@@ -227,7 +251,7 @@ object CastleClient {
         }
         for (host in candidates) {
             try {
-                val mobileUrl = "$host/v0.1/system/getSecurityKey/1?channel=$CHANNEL&clientType=$CLIENT_TYPE&lang=$LANG"
+                val mobileUrl = "$host${d(M_P_KEY1)}?channel=$CHANNEL&clientType=$CLIENT_TYPE&lang=$LANG"
                 val mobileReq = Request.Builder()
                     .url(mobileUrl)
                     .header("User-Agent", DEFAULT_UA)
@@ -248,7 +272,7 @@ object CastleClient {
                             activeTvAesKey = null
                             // Refresh TV key for the new mirror as well (best-effort)
                             try {
-                                val tvUrl = "$host/v0.1/system/getSecurityKey/6?channel=$CHANNEL&clientType=6&lang=$LANG"
+                                val tvUrl = "$host${d(M_P_KEY6)}?channel=$CHANNEL&clientType=6&lang=$LANG"
                                 val tvReq = Request.Builder()
                                     .url(tvUrl)
                                     .header("User-Agent", DEFAULT_UA)
@@ -328,9 +352,9 @@ object CastleClient {
                 "page" to page.toString(),
                 "size" to size.toString()
             )
-            val json = executeGet("film-api/v2.1.1/category/home2", params)
+            val json = executeGet(d(M_P_HOME2), params)
                 ?.takeIf { (it.optJSONObject("data")?.optJSONArray("rows")?.length() ?: 0) > 0 }
-                ?: executeGet("film-api/v0.1/category/home", params)
+                ?: executeGet(d(M_P_HOME), params)
                 ?: return@withContext emptyList()
             val rows = json.optJSONObject("data")?.optJSONArray("rows") ?: return@withContext emptyList()
 
@@ -427,7 +451,7 @@ object CastleClient {
             "page" to page.toString(),
             "size" to size.toString()
         )
-        val json = executeGet("film-api/v0.1/category/getCategoryContent", params)
+        val json = executeGet(d(M_P_CAT), params)
             ?: return@withContext emptyList()
         val rows = json.optJSONObject("data")?.optJSONArray("rows")
             ?: return@withContext emptyList()
@@ -507,7 +531,7 @@ object CastleClient {
             params["items[$idx].level"] = "4"
             params["items[$idx].value"] = genreId.toString()
         }
-        val json = executeGet("film-api/v1.1.0/movie/getMovieBySearchCondition", params)
+        val json = executeGet(d(M_P_COND), params)
             ?: return@withContext emptyList()
         val rows = json.optJSONObject("data")?.optJSONArray("rows") ?: return@withContext emptyList()
         buildList {
@@ -659,7 +683,7 @@ object CastleClient {
                 "page" to page.toString(),
                 "size" to size.toString()
             )
-            val json = executeGet("film-api/v1.1.0/movie/searchByKeyword", params)
+            val json = executeGet(d(M_P_SEARCH), params)
                 ?: return@withContext Result.failure(IllegalStateException("Castle search unavailable"))
             val rows = json.optJSONObject("data")?.optJSONArray("rows")
                 ?: return@withContext Result.success(emptyList())
@@ -676,7 +700,7 @@ object CastleClient {
         val cleanId = movieId.removePrefix("castle_").trim()
         if (cleanId.isBlank()) return@withContext emptyList()
         val json = executeGet(
-            "film-api/v0.1/movie/getRecommend",
+            d(M_P_REC),
             mapOf("movieId" to cleanId, "mode" to "1", "rating" to "0")
         ) ?: return@withContext emptyList()
         val arr = json.optJSONArray("data") ?: return@withContext emptyList()
@@ -694,7 +718,7 @@ object CastleClient {
         if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Blank Castle movieId"))
         detailCache[cleanId]?.let { return@withContext Result.success(it) }
 
-        val json = executeGet("film-api/v1.9.9/movie", mapOf("movieId" to cleanId))
+        val json = executeGet(d(M_P_MOVIE), mapOf("movieId" to cleanId))
             ?: return@withContext Result.failure(IllegalStateException("Castle details unavailable"))
         val data = json.optJSONObject("data")
             ?: return@withContext Result.failure(IllegalStateException("Empty Castle details"))
@@ -759,7 +783,7 @@ object CastleClient {
                     } else {
                         async(Dispatchers.IO) {
                             try {
-                                val sJson = executeGet("film-api/v1.9.9/movie", mapOf("movieId" to season.movieId))
+                                val sJson = executeGet(d(M_P_MOVIE), mapOf("movieId" to season.movieId))
                                 val sData = sJson?.optJSONObject("data")
                                 val sCoverH = sData?.optString("coverHorizontalImage", coverH).orEmpty().ifBlank { coverH }
                                 val sEps = parseEpisodes(sData?.optJSONArray("episodes"), season.movieId, season.seasonNumber, sCoverH)
@@ -822,7 +846,7 @@ object CastleClient {
             return@withContext seasonMeta.episodes
         }
         val targetMovieId = seasonMeta?.movieId?.takeIf { it.isNotBlank() } ?: cleanId
-        val json = executeGet("film-api/v1.9.9/movie", mapOf("movieId" to targetMovieId))
+        val json = executeGet(d(M_P_MOVIE), mapOf("movieId" to targetMovieId))
             ?: return@withContext emptyList()
         val data = json.optJSONObject("data") ?: return@withContext emptyList()
         val coverH = data.optString("coverHorizontalImage", detail.subject.backdropUrl)
@@ -841,7 +865,7 @@ object CastleClient {
         languageIdOrName: String? = null
     ): CastleStreamBundle = withContext(Dispatchers.IO) {
         val cleanId = movieId.removePrefix("castle_").trim()
-        val detailJson = executeGet("film-api/v1.9.9/movie", mapOf("movieId" to cleanId))
+        val detailJson = executeGet(d(M_P_MOVIE), mapOf("movieId" to cleanId))
             ?: return@withContext CastleStreamBundle(errorMessage = "Castle server unreachable")
         val dataObj = detailJson.optJSONObject("data")
             ?: return@withContext CastleStreamBundle(errorMessage = "Castle title not found")
@@ -859,7 +883,7 @@ object CastleClient {
         }
 
         val targetData = if (targetMovieId != cleanId) {
-            executeGet("film-api/v1.9.9/movie", mapOf("movieId" to targetMovieId))?.optJSONObject("data") ?: dataObj
+            executeGet(d(M_P_MOVIE), mapOf("movieId" to targetMovieId))?.optJSONObject("data") ?: dataObj
         } else dataObj
 
         val episodesArr = targetData.optJSONArray("episodes")
@@ -955,7 +979,7 @@ object CastleClient {
                 url.contains("KeyName=", ignoreCase = true) ||
                 url.contains("Expires=", ignoreCase = true)
 
-        val videoEndpoint = "film-api/v2.0.7/movie/getVideo2"
+        val videoEndpoint = d(M_P_VIDEO2)
 
         // Read allowed (non-VIP) resolutions declared on episode metadata
         val epVideosArr = foundEp?.optJSONArray("videos")

@@ -91,6 +91,25 @@ function TelemetryPage() {
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [errors]);
 
+  const sourceBreakdown = useMemo(() => {
+    const counts: Record<string, number> = {
+      "Mochi (MovieBox)": 0,
+      "Kuro (Castle)": 0,
+      Other: 0,
+    };
+    for (const e of errors) {
+      const s = (e.serverName || "").toLowerCase();
+      if (s.includes("castle") || s.includes("kuro")) {
+        counts["Kuro (Castle)"] += 1;
+      } else if (s.includes("moviebox") || s.includes("mochi") || s.includes("aoneroom") || s.includes("mbox")) {
+        counts["Mochi (MovieBox)"] += 1;
+      } else {
+        counts.Other += 1;
+      }
+    }
+    return Object.entries(counts);
+  }, [errors]);
+
   const topQueries = useMemo(() => {
     const map = new Map<string, { query: string; count: number; zeroCount: number; category: string }>();
     for (const s of searches) {
@@ -188,6 +207,28 @@ function TelemetryPage() {
             </TabsList>
 
             <TabsContent value="errors" className="space-y-4">
+              {/* SOURCE HEALTH: MOCHI VS KURO */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {sourceBreakdown.map(([label, count]) => {
+                  const pct = errors.length > 0 ? Math.round((count / errors.length) * 100) : 0;
+                  const toneColor =
+                    label.startsWith("Mochi") ? "bg-indigo-500" : label.startsWith("Kuro") ? "bg-amber-500" : "bg-zinc-500";
+                  return (
+                    <div key={label} className="glass rounded-2xl p-3.5 border border-border/60 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-foreground">{label}</span>
+                        <Tag tone={count === 0 ? "success" : count > 5 ? "danger" : "warning"}>
+                          {count} err ({pct}%)
+                        </Tag>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-secondary overflow-hidden">
+                        <div className={`h-full rounded-full ${toneColor}`} style={{ width: `${Math.max(count > 0 ? 4 : 0, pct)}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="glass rounded-2xl p-4 border border-border/60 space-y-3">
                   <h3 className="text-sm font-semibold flex items-center gap-2">

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.*
+import com.example.ui.components.maqiEdgeBounce
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -351,7 +352,9 @@ fun AnimeScreen(
 
                     LazyColumn(
                         state = lazyListState,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .maqiEdgeBounce()
                     ) {
                         if (false && selectedFilter != AnimeFilterTab.ALL) {
                             if (filterFeed.isLoading && filterFeed.items.isEmpty()) {
@@ -709,7 +712,8 @@ fun AnimeScreen(
                                     title = shelfTitle,
                                     items = list,
                                     onAnimeClick = onAnimeClick,
-                                    onSeeAllClick = onSeeAllClick
+                                    onSeeAllClick = onSeeAllClick,
+                                    useNetflixTop10 = shelfTitle.contains("Top 10", ignoreCase = true)
                                 )
                             }
 

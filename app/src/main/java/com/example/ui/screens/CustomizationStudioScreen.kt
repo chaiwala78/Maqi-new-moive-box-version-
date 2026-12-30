@@ -354,7 +354,7 @@ fun CustomizationStudioScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Tap the bar to try it. Scroll the preview to try adaptive sizing.",
+                    text = "Tap bar or scroll to preview.",
                     fontSize = 12.sp,
                     color = MutedTextColor,
                     fontFamily = MazzardFontFamily,
@@ -465,7 +465,7 @@ fun CustomizationStudioScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "Tune Container Morph, Hero Blur-Wipe & Card physics speed.",
+                        text = "Adjust UI animation speed.",
                         fontSize = 12.sp,
                         color = MutedTextColor,
                         fontFamily = MazzardFontFamily

@@ -1699,6 +1699,7 @@ fun NativePlayerScreen(
                 } else {
                     activeLinkObj?.name?.takeIf { it.isNotBlank() } ?: result.sourceName
                 }
+                val isDefaultMaQiServer = rawServerTag.equals("MaQi HD", ignoreCase = true)
                 val shortServerLabel = remember(rawServerTag) {
                     when {
                         rawServerTag.contains("Server 39", ignoreCase = true) -> "Server 39"
@@ -1706,10 +1707,12 @@ fun NativePlayerScreen(
                         rawServerTag.contains("Server 42", ignoreCase = true) -> "Server 42"
                         rawServerTag.contains("Server 33", ignoreCase = true) -> "Server 33"
                         rawServerTag.contains("Pengu", ignoreCase = true) -> "Pengu"
+                        rawServerTag.equals("MaQi HD", ignoreCase = true) -> "Servers"
                         rawServerTag.isNotBlank() -> rawServerTag.substringBefore("•").substringBefore("(").trim().take(16)
                         else -> "Servers"
                     }
                 }
+                val showCompactServerPill = false
 
                 if (isCompactInline) {
                     // ==========================================
@@ -1731,7 +1734,7 @@ fun NativePlayerScreen(
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        // 1. Compact Top Row: Back + Episode label on Left | Server Pill + Audio/Sub + Settings on Right
+                        // 1. Compact Top Row: Back + Title/Episode on Left | Optional Server Pill + Audio/Sub + Settings on Right
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1769,51 +1772,66 @@ fun NativePlayerScreen(
 
                                 Spacer(modifier = Modifier.width(8.dp))
 
-                                Text(
-                                    text = baseSubtitle,
-                                    color = PureWhite,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = MazzardFontFamily,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title.ifBlank { baseSubtitle },
+                                        color = PureWhite,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = MazzardFontFamily,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!isMovie && title.isNotBlank() && baseSubtitle.isNotBlank()) {
+                                        Text(
+                                            text = baseSubtitle,
+                                            color = PureWhite.copy(alpha = 0.72f),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            fontFamily = MazzardFontFamily,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                // Compact Server Switcher Pill
-                                Surface(
-                                    onClick = {
-                                        settingsSubPage = SettingsSubPage.SERVERS
-                                        showSettingsSheet = true
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    color = Color.Black.copy(alpha = 0.48f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                                    modifier = Modifier.testTag("player_servers_list_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                if (showCompactServerPill) {
+                                    // Compact Server Switcher Pill (only shown when multiple switchable servers exist)
+                                    Surface(
+                                        onClick = {
+                                            settingsSubPage = SettingsSubPage.SERVERS
+                                            showSettingsSheet = true
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.Black.copy(alpha = 0.48f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                        modifier = Modifier.testTag("player_servers_list_button")
                                     ) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_player_source),
-                                            contentDescription = "Servers",
-                                            tint = themeColor,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = shortServerLabel,
-                                            color = PureWhite,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = MazzardFontFamily,
-                                            maxLines = 1
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(id = R.drawable.ic_player_source),
+                                                contentDescription = "Servers",
+                                                tint = themeColor,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = shortServerLabel,
+                                                color = PureWhite,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = MazzardFontFamily,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
 
@@ -2330,34 +2348,36 @@ fun NativePlayerScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Surface(
-                                        onClick = {
-                                            settingsSubPage = SettingsSubPage.SERVERS
-                                            showSettingsSheet = true
-                                        },
-                                        shape = RoundedCornerShape(50),
-                                        color = Color.White.copy(alpha = 0.11f),
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                                        modifier = Modifier.testTag("player_servers_list_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    if (!isDefaultMaQiServer || externalServers.size > 1 || activeStreamLinks.size > 1) {
+                                        Surface(
+                                            onClick = {
+                                                settingsSubPage = SettingsSubPage.SERVERS
+                                                showSettingsSheet = true
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            color = Color.White.copy(alpha = 0.11f),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                            modifier = Modifier.testTag("player_servers_list_button")
                                         ) {
-                                            Icon(
-                                                painter = painterResource(id = R.drawable.ic_player_source),
-                                                contentDescription = "Switch Server",
-                                                tint = themeColor,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = shortServerLabel,
-                                                color = PureWhite,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = MazzardFontFamily
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(id = R.drawable.ic_player_source),
+                                                    contentDescription = "Switch Server",
+                                                    tint = themeColor,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = shortServerLabel,
+                                                    color = PureWhite,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = MazzardFontFamily
+                                                )
+                                            }
                                         }
                                     }
 
@@ -2756,7 +2776,6 @@ fun NativePlayerScreen(
                                         onClick = {
                                             showSettingsSheet = false
                                             if (!isSel) {
-                                                exoPlayer.pause()
                                                 onSelectExternalServer(srv)
                                             }
                                         }
@@ -2906,7 +2925,7 @@ fun NativePlayerScreen(
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = if (isLoadingBackup1080p) "Checking MovieBox for 1080p..." else "1080p (MovieBox Backup)",
+                                                text = if (isLoadingBackup1080p) "Checking Mochi for 1080p..." else "1080p (Mochi HD)",
                                                 color = Color.White,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold

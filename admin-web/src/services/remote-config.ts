@@ -47,14 +47,14 @@ export interface AppUpdateConfig {
 }
 
 export const APP_UPDATE_DEFAULTS: AppUpdateConfig = {
-  latest_version_code: 4,
-  latest_version_name: "1.3",
-  min_supported_version: 3,
+  latest_version_code: 9,
+  latest_version_name: "1.6",
+  min_supported_version: 1,
   force_update: false,
-  update_title: "MaQi Update Available",
+  update_title: "MaQi v1.6 Update Available",
   update_changelog:
-    "• Faster MovieBox streaming & improved stability\n• Multi-domain auto-recovery & download fixes\n• UI refinements & performance upgrades",
-  apk_download_url: "https://github.com/chaiwala78/Maqi-ne-diya-/releases/latest",
+    "• Smart / Mochi / Kuro source switching & downloads\n• 30k DAU optimized cloud sync & live community counter\n• UI polish, Telegram banner, custom Share QR & security hardening",
+  apk_download_url: "https://github.com/chaiwala78/Chaiwala-/releases/latest",
 };
 
 export type AdNetworkMode = "rotate" | "adsterra" | "monetag" | "off";
@@ -136,7 +136,7 @@ export const REMOTE_CONFIG_DEFAULTS: RemoteConfig = {
   share_url: "https://maqiii.web.app/download",
   share_message:
     "🎬 Movies, Series & Anime — Free on MaQi!\nFind something great to watch anytime.\nDownload MaQi Now: {url}",
-  telegram_url: "https://t.me/maqi_anime",
+  telegram_url: "https://t.me/maQigc",
   instagram_url: "",
   support_url: "",
   active_worker_priority: "maqi-moviebox",

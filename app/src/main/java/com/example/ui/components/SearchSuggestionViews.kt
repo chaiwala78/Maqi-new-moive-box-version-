@@ -280,7 +280,7 @@ fun SearchZeroResultsView(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Try another spelling or pick from the popular suggestions below:",
+                        text = "Try another spelling or pick below:",
                         color = LightGreyText,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center

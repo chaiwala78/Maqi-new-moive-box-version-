@@ -18,18 +18,18 @@ enum class ContentSourceMode(
 ) {
     AUTO(
         id = "auto",
-        label = "Auto (Backup)",
-        shortDescription = "MovieBox + automatic Castle backup"
+        label = "Smart",
+        shortDescription = "Auto-switches to best server"
     ),
     MOVIEBOX(
         id = "moviebox",
-        label = "MovieBox",
-        shortDescription = "MovieBox only (no Castle backup)"
+        label = "Mochi",
+        shortDescription = "Primary HD catalog"
     ),
     CASTLE(
         id = "castle",
-        label = "Castle",
-        shortDescription = "Castle only (no MovieBox backup)"
+        label = "Kuro",
+        shortDescription = "Alt anime & fast streams"
     );
 
     companion object {

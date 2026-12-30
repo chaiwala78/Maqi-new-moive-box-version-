@@ -543,7 +543,7 @@ fun SearchBarDropdown(
                 LottieEmptyState(
                     assetName = "empty_search.json",
                     title = "No Matches Found",
-                    message = "Try searching for another movie, series, or anime title.",
+                    message = "Try another title.",
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(220.dp)

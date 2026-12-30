@@ -68,6 +68,7 @@ function AppConfigPage() {
   const [adsConfig, setAdsConfig] = useState<AdsConfig>(ADS_CONFIG_DEFAULTS);
   const [adsBusy, setAdsBusy] = useState(false);
   const [liveLoaded, setLiveLoaded] = useState(false);
+  const [cdnMeta, setCdnMeta] = useState<{ ok: boolean; code?: number; name?: string } | null>(null);
 
   useEffect(() => {
     const token = getSavedGoogleAccessToken();
@@ -79,6 +80,20 @@ function AppConfigPage() {
         loadAppUpdateConfig(),
         loadAdsConfig(),
       ]);
+      fetch("https://maqi-config.jojo219884.workers.dev/config.json", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (j) {
+            setCdnMeta({
+              ok: true,
+              code: j?.update?.latest_version_code,
+              name: j?.update?.latest_version_name,
+            });
+          } else {
+            setCdnMeta({ ok: false });
+          }
+        })
+        .catch(() => setCdnMeta({ ok: false }));
       if (live) {
         const merged: RemoteConfig = { ...REMOTE_CONFIG_DEFAULTS, ...live };
         setPublished(merged);
@@ -888,7 +903,51 @@ function AppConfigPage() {
             />
           </Field>
 
-          <div className="flex justify-end">
+          <div className="rounded-xl border border-border/60 bg-background/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">
+              Live <code className="font-mono text-foreground">maqi-config</code> CDN:{" "}
+              {cdnMeta == null ? (
+                "checking..."
+              ) : cdnMeta.ok ? (
+                <strong className={`font-mono ${cdnMeta.code !== otaConfig.latest_version_code ? "text-amber-400" : "text-emerald-400"}`}>
+                  v{cdnMeta.name} (code {cdnMeta.code})
+                  {cdnMeta.code !== otaConfig.latest_version_code ? " · out of sync" : " · synced"}
+                </strong>
+              ) : (
+                <strong className="text-red-400 font-mono">unreachable</strong>
+              )}
+            </span>
+            <span className="text-[10px] text-muted-foreground">Android reads CDN first (0 Firestore reads)</span>
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const payload = {
+                  schemaVersion: 1,
+                  updatedAt: Date.now(),
+                  global: { ...draft },
+                  update: { ...otaConfig },
+                  ads: { ...adsConfig },
+                  content_overrides: [],
+                  banned_devices: [],
+                };
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "config.json";
+                a.click();
+                URL.revokeObjectURL(url);
+                toast.success("Exported unified config.json for maqi-config CDN");
+              }}
+              className="gap-1.5 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export config.json
+            </Button>
             <Button
               size="sm"
               disabled={otaBusy}

@@ -104,7 +104,7 @@ fun AnnouncementDialog(
                 ) {
                     Text(
                         text = message.ifBlank {
-                            "Welcome to MaQi! Enjoy seamless anime and movie streaming."
+                            "Welcome to MaQi!"
                         },
                         color = Color(0xFFCBD5E1),
                         fontSize = 13.5.sp,

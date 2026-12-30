@@ -99,7 +99,7 @@ fun ProfileAccountHeaderCard(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Sync your watchlist, favorites, and history across devices",
+                    text = "Sync watchlist & history across devices",
                     color = Color(0xFFA1A2AA),
                     fontSize = 13.sp,
                     fontFamily = MazzardFontFamily,
@@ -269,10 +269,21 @@ fun ProfileStatsCard(
     val formattedHours = String.format(java.util.Locale.US, "%.1f", totalHoursWatchedDouble)
     val animeCount = watchlist.size
 
+    var showStatsRecap by remember { mutableStateOf(false) }
+
+    if (showStatsRecap) {
+        com.example.ui.components.MaQiWatchStatsSheet(
+            watchlist = watchlist,
+            accentColor = currentThemeColor,
+            onDismiss = { showStatsRecap = false }
+        )
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clickable { showStatsRecap = true },
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceColor),
         border = BorderStroke(1.dp, CardBorderColor)
@@ -284,20 +295,30 @@ fun ProfileStatsCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Default.BarChart,
-                    contentDescription = null,
-                    tint = currentThemeColor,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.BarChart,
+                        contentDescription = null,
+                        tint = currentThemeColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Your Watch Stats",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = MazzardFontFamily
+                    )
+                }
                 Text(
-                    text = "Your Watch Stats",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = "Recap ›",
+                    color = currentThemeColor.copy(alpha = 0.9f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
                     fontFamily = MazzardFontFamily
                 )
             }
@@ -315,8 +336,8 @@ fun ProfileStatsCard(
                         .padding(vertical = 12.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = animeCount.toString(),
+                    com.example.ui.components.MaQiOdometerText(
+                        value = animeCount.toString(),
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -324,7 +345,7 @@ fun ProfileStatsCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Anime",
+                        text = "Saved",
                         color = Color(0xFFA1A2AA),
                         fontSize = 11.sp,
                         fontFamily = MazzardFontFamily
@@ -340,8 +361,8 @@ fun ProfileStatsCard(
                         .padding(vertical = 12.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = totalEpisodesWatched.toString(),
+                    com.example.ui.components.MaQiOdometerText(
+                        value = totalEpisodesWatched.toString(),
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -365,8 +386,8 @@ fun ProfileStatsCard(
                         .padding(vertical = 12.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = formattedHours,
+                    com.example.ui.components.MaQiOdometerText(
+                        value = formattedHours,
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -823,6 +844,41 @@ fun ProfileSettingsGroup(
                         context = context,
                         strengthOverride = nextStrength.id,
                         force = true
+                    )
+                }
+            )
+
+            HorizontalDivider(color = Color(0xFF232427), thickness = 1.dp)
+
+            var screenProtectionOn by remember {
+                mutableStateOf(com.example.ui.components.MaQiScreenProtection.isEnabled(context))
+            }
+            ProfileRowWithIconAndText(
+                title = "Screen Protection",
+                subtitle = if (screenProtectionOn) "Screenshots blocked" else "Allow screenshots",
+                icon = Icons.Default.Lock,
+                showChevron = false,
+                onClick = {
+                    val next = !screenProtectionOn
+                    screenProtectionOn = next
+                    com.example.ui.components.MaQiScreenProtection.setEnabled(
+                        context = context,
+                        activity = context as? android.app.Activity,
+                        enabled = next
+                    )
+                    triggerHaptic()
+                },
+                rightContent = {
+                    com.example.ui.components.MaQiSwitch(
+                        checked = screenProtectionOn,
+                        onCheckedChange = { next ->
+                            screenProtectionOn = next
+                            com.example.ui.components.MaQiScreenProtection.setEnabled(
+                                context = context,
+                                activity = context as? android.app.Activity,
+                                enabled = next
+                            )
+                        }
                     )
                 }
             )

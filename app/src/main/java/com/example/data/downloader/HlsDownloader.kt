@@ -1157,13 +1157,36 @@ class HlsDownloader(private val context: Context) {
             ?.removePrefix("dub=")
             ?.trim()
             .orEmpty()
+        val preferredSrc = queryPart.split("&")
+            .firstOrNull { it.startsWith("src=") }
+            ?.removePrefix("src=")
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
         val parts = pathPart.split("/")
         val mediaType = parts.getOrNull(0) ?: "movie"
         val tmdbId = parts.getOrNull(1)?.toIntOrNull() ?: return null
         val isMovie = mediaType.equals("movie", ignoreCase = true)
         val isAnime = mediaType.equals("anime", ignoreCase = true)
+        val isCastleId = com.example.data.castle.CastleCatalogBridge.isCastleId(tmdbId)
 
-        val extracted: ExtractResult = (if (com.example.data.castle.CastleCatalogBridge.isCastleId(tmdbId)) {
+        val extracted: ExtractResult = (if (preferredSrc == "castle") {
+            com.example.data.castle.CastleStreamBridge.resolveToExtractResult(
+                localId = if (isCastleId) tmdbId else 0,
+                titleFallback = title,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                languageIdOrName = dubSubjectId.takeIf { it.isNotBlank() }
+                    ?: targetLanguage.takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) }
+            )
+        } else if (preferredSrc == "moviebox" && isCastleId) {
+            com.example.data.castle.CastleStreamBridge.resolveMovieBoxBackup(
+                titleFallback = title,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                audioLabelOverride = targetLanguage.takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) }
+            )
+        } else if (isCastleId) {
             com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
                 localId = tmdbId,
                 titleFallback = title,

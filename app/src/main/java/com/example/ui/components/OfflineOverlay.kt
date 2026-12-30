@@ -230,7 +230,7 @@ fun OfflineOverlay(
 
                 // Subtitle
                 Text(
-                    text = "You are currently offline. Turn on Wi-Fi or Mobile Data to resume streaming, or watch your saved downloads.",
+                    text = "Check your internet or watch saved downloads.",
                     color = SubtextColor,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,

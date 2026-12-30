@@ -111,18 +111,17 @@ fun CastleAnimeScheduleSection(
 
                 Box(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(bgColor)
                         .clickable { selectedDayLabel = day.dayLabel }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 13.dp, vertical = 6.dp)
                         .testTag("castle_schedule_day_${day.dayLabel.lowercase().replace(" ", "_")}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = day.dayLabel,
                         color = textColor,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         fontFamily = MazzardFontFamily,
                         maxLines = 1
@@ -131,11 +130,11 @@ fun CastleAnimeScheduleSection(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("castle_schedule_cards_row")
@@ -166,27 +165,33 @@ private fun CastleSchedulePosterCard(
     }
     val subLine = remember(entry.seasonLabel, entry.updatedEpisode) {
         when {
-            entry.updatedEpisode > 0 -> "Updated Ep ${entry.updatedEpisode}"
+            entry.updatedEpisode > 0 -> "Ep ${entry.updatedEpisode} updated"
             entry.seasonLabel.isNotBlank() -> entry.seasonLabel
-            else -> "New Update"
+            else -> "New update"
         }
     }
 
-    Column(
+    Surface(
         modifier = Modifier
-            .width(122.dp)
+            .width(220.dp)
+            .height(84.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .testTag("castle_schedule_item_${entry.anime.id}")
+            .testTag("castle_schedule_item_${entry.anime.id}"),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF14151D),
+        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.08f))
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.68f),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .width(60.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xFF1E202B))
+            ) {
                 AsyncImage(
                     model = entry.anime.coverImage.displayImage,
                     contentDescription = entry.anime.displayTitle,
@@ -195,67 +200,89 @@ private fun CastleSchedulePosterCard(
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .align(Alignment.BottomCenter)
+                        .fillMaxHeight()
+                        .width(18.dp)
+                        .align(Alignment.CenterEnd)
                         .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                            Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color(0xFF14151D).copy(alpha = 0.55f))
                             )
                         )
                 )
-                if (langBadge.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(accent.copy(alpha = 0.92f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (langBadge.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(accent.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = langBadge,
+                                color = accent,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MazzardFontFamily,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (entry.seasonLabel.isNotBlank()) {
                         Text(
-                            text = langBadge,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = entry.seasonLabel,
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
                             fontFamily = MazzardFontFamily,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                if (entry.seasonLabel.isNotBlank()) {
+
+                Text(
+                    text = entry.anime.displayTitle,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = MazzardFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF22C55E))
+                    )
                     Text(
-                        text = entry.seasonLabel,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = subLine,
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
                         fontFamily = MazzardFontFamily,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(horizontal = 7.dp, vertical = 6.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = entry.anime.displayTitle,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = MazzardFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = subLine,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
-            fontSize = 11.sp,
-            fontFamily = MazzardFontFamily,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

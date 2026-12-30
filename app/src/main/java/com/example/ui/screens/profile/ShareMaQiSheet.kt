@@ -27,12 +27,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.components.MaQiLogo
 import com.example.ui.theme.MazzardFontFamily
 import com.example.ui.theme.pressScaleEffect
@@ -89,10 +92,6 @@ fun ShareMaQiSheet(
     val context = LocalContext.current
     val triggerHaptic = rememberHapticFeedback()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    val qrBitmap by produceState<Bitmap?>(initialValue = null) {
-        value = generateMaQiQrBitmap(MAQI_SHARE_URL)
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -164,37 +163,29 @@ fun ShareMaQiSheet(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Dynamic QR Code Display Card
+            // Custom MaQi QR Code Display Card (cropped tight — zero cream border)
             Card(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.5.dp, currentThemeColor.copy(alpha = 0.35f)),
+                border = BorderStroke(1.5.dp, currentThemeColor.copy(alpha = 0.5f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
                 modifier = Modifier
-                    .size(230.dp)
+                    .size(226.dp)
                     .pressScaleEffect(0.98f)
                     .testTag("maqi_qr_code_card")
             ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (qrBitmap != null) {
-                        Image(
-                            bitmap = qrBitmap!!.asImageBitmap(),
-                            contentDescription = "MaQi QR Code: $MAQI_SHARE_URL",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            color = currentThemeColor,
-                            modifier = Modifier.size(36.dp),
-                            strokeWidth = 3.dp
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.maqi_share_qr),
+                        contentDescription = "MaQi QR Code: $MAQI_SHARE_URL",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(14.dp))
+                    )
                 }
             }
 

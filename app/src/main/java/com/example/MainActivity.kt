@@ -68,6 +68,7 @@ import androidx.compose.ui.geometry.Offset
 import com.example.ui.components.OfflineOverlay
 import com.example.ui.components.rememberIsOnline
 import com.example.ui.components.MaQiLogo
+import com.example.ui.components.applyMaQiSmoothExit
 import com.example.ui.components.PersistentSearchBar
 import com.example.ui.components.SearchBarDropdown
 import com.example.ui.components.GlassmorphicBottomBar
@@ -181,9 +182,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splash = installSplashScreen()
+        splash.applyMaQiSmoothExit()
         super.onCreate(savedInstanceState)
         AppLocaleManager.init(this)
+        com.example.ui.components.MaQiScreenProtection.applyFromPrefs(this)
+        com.example.ui.components.MaQiHighRefresh.applyHighestRate(this)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         com.example.data.CrashlyticsManager.init(applicationContext)
         com.example.data.CrashlyticsManager.logBreadcrumb("MainActivity onCreate launched")
@@ -569,42 +573,15 @@ class MainActivity : ComponentActivity() {
                         onClose = { activeShortReelsState = null }
                     )
                 } else {
-                    val launchShortTvReels: (com.example.data.model.Anime, List<com.example.data.model.Anime>) -> Unit = { clicked, pool ->
-                        val shortTabItems = viewModel.homeCategoryFeeds.value[com.example.data.moviebox.HomeCategoryTab.SHORT_TV]?.items.orEmpty()
-                        val merged = buildList {
-                            if (pool.any { it.id == clicked.id }) {
-                                addAll(pool)
-                            } else {
-                                add(clicked)
-                                addAll(pool)
-                            }
-                            addAll(shortTabItems)
-                        }.distinctBy { it.id }
-                        activeShortReelsState = ShortTvReelsLaunchState(initialItems = merged, initialId = clicked.id)
-                        viewModel.loadMoreShortTvReels()
+                    val launchShortTvReels: (com.example.data.model.Anime, List<com.example.data.model.Anime>) -> Unit = { clicked, _ ->
+                        // ShortTV Reels temporarily disconnected — planned for next update
+                        currentRoute = "details"
+                        navController.navigate("details/${clicked.id}")
                     }
 
-                    val openHomeOrShortTv: (Int, List<com.example.data.model.Anime>) -> Unit = { animeId, fallbackPool ->
-                        val matched = fallbackPool.firstOrNull { it.id == animeId }
-                            ?: viewModel.searchResults.value.firstOrNull { it.id == animeId }
-                            ?: viewModel.seeAllItems.value.firstOrNull { it.id == animeId }
-                            ?: viewModel.homeCategories.value.values.flatten().firstOrNull { it.id == animeId }
-                            ?: viewModel.homeCategoryFeeds.value[com.example.data.moviebox.HomeCategoryTab.SHORT_TV]?.items?.firstOrNull { it.id == animeId }
-                        if (com.example.data.moviebox.MovieBoxCatalogBridge.isShortTvId(animeId, matched)) {
-                            val subj = com.example.data.moviebox.MovieBoxCatalogBridge.resolve(animeId)
-                            val item = matched ?: subj?.let {
-                                with(com.example.data.moviebox.MovieBoxCatalogBridge) { it.toAnime(shelfHint = "ShortTV") }
-                            }
-                            if (item != null) {
-                                launchShortTvReels(item, fallbackPool)
-                            } else {
-                                currentRoute = "details"
-                                navController.navigate("details/$animeId")
-                            }
-                        } else {
-                            currentRoute = "details"
-                            navController.navigate("details/$animeId")
-                        }
+                    val openHomeOrShortTv: (Int, List<com.example.data.model.Anime>) -> Unit = { animeId, _ ->
+                        currentRoute = "details"
+                        navController.navigate("details/$animeId")
                     }
 
                     Scaffold(
@@ -2020,6 +1997,15 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        com.example.ui.components.MaQiProgressiveScrim(
+                            edge = com.example.ui.components.MaQiBlurEdge.BOTTOM,
+                            height = 96.dp,
+                            maxAlpha = 0.85f,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(4.5f)
+                        )
+
                         GlassmorphicBottomBar(
                             selectedIndex = selectedTabIndex,
                             itemsCount = 4,
@@ -2294,10 +2280,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.example.ui.components.MaQiScreenProtection.applyFromPrefs(this)
+        com.example.ui.components.MaQiHighRefresh.applyHighestRate(this)
         com.example.data.notification.SmartEngagementScheduler.recordAppOpen(applicationContext)
         if (AppThemeConfig.isFullscreenPlayerActive.value) {
             AppThemeConfig.applyImmersiveFullscreen(this, true)
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.example.data.FirestoreUserDataSyncManager.flushPendingCloudSync(applicationContext, force = false)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -82,8 +82,8 @@ fun ContentSourceQuickBar(
         ) {
             listOf(
                 ContentSourceMode.AUTO to "Auto",
-                ContentSourceMode.MOVIEBOX to "MovieBox",
-                ContentSourceMode.CASTLE to "Castle"
+                ContentSourceMode.MOVIEBOX to "Mochi",
+                ContentSourceMode.CASTLE to "Kuro"
             ).forEach { (mode, shortLabel) ->
                 val selected = currentMode == mode
                 val pillColor = when (mode) {

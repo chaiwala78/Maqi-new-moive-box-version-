@@ -146,11 +146,21 @@ fun DownloadOptionsBottomSheet(
         }
     }
 
+    val initialIsCastle = remember(animeId, preExtractedResult) {
+        com.example.data.castle.CastleCatalogBridge.isCastleId(animeId) ||
+            preExtractedResult?.sourceName?.contains("Castle", ignoreCase = true) == true
+    }
+    var selectedSourceServer by remember(animeId, initialIsCastle) {
+        mutableStateOf(if (initialIsCastle) "Kuro" else "Mochi")
+    }
+    val isUsingInitialServer = selectedSourceServer == (if (initialIsCastle) "Kuro" else "Mochi")
+    val selectedSrcQueryValue = if (selectedSourceServer == "Kuro") "castle" else "moviebox"
+
     val isUsingInitialDub = selectedDubSubjectId.isBlank() ||
         selectedDubSubjectId == activeDubSubjectId ||
         sortedDubs.size <= 1
 
-    LaunchedEffect(pageUrl, preExtractedResult, selectedDubSubjectId, retryNonce) {
+    LaunchedEffect(pageUrl, preExtractedResult, selectedDubSubjectId, selectedSourceServer, retryNonce) {
         isLoadingInfo = true
         extractionError = null
         withContext(Dispatchers.IO) {
@@ -183,15 +193,22 @@ fun DownloadOptionsBottomSheet(
                         !pre.url.contains(".mpd", ignoreCase = true)
                     }
                 } ?: false
-                val result: ExtractResult? = if (retryNonce == 0 && isUsingInitialDub && preExtractedResult != null && preHasDownloadable) {
+                val isCastleCatalog = com.example.data.castle.CastleCatalogBridge.isCastleId(animeId)
+                val result: ExtractResult? = if (retryNonce == 0 && isUsingInitialDub && isUsingInitialServer && preExtractedResult != null && preHasDownloadable) {
                     preExtractedResult
-                } else if (com.example.data.castle.CastleCatalogBridge.isCastleId(animeId)) {
-                    com.example.data.castle.CastleStreamBridge.resolveWithAutoBackup(
-                        localId = animeId,
+                } else if (selectedSourceServer == "Kuro") {
+                    com.example.data.castle.CastleStreamBridge.resolveToExtractResult(
+                        localId = if (isCastleCatalog) animeId else 0,
                         titleFallback = animeTitle,
                         seasonNumber = effectiveSeason,
                         episodeNumber = effectiveEpisode,
-                        castleLanguageOverride = targetDub?.subjectId?.takeIf { it.isNotBlank() } ?: targetDub?.language,
+                        languageIdOrName = targetDub?.subjectId?.takeIf { it.isNotBlank() } ?: targetDub?.language
+                    )
+                } else if (isCastleCatalog) {
+                    com.example.data.castle.CastleStreamBridge.resolveMovieBoxBackup(
+                        titleFallback = animeTitle,
+                        seasonNumber = effectiveSeason,
+                        episodeNumber = effectiveEpisode,
                         audioLabelOverride = targetDub?.language
                     )
                 } else {
@@ -488,8 +505,8 @@ fun DownloadOptionsBottomSheet(
                 MaQiInlineErrorCard(
                     error = AppErrorInfo(
                         title = "Stream Not Downloadable",
-                        message = "Only adaptive streaming (DASH) is available for this title right now. Online playback works, offline download isn't available yet.",
-                        suggestion = "Tap Retry to check for a direct MP4 mirror, or watch it online.",
+                        message = "Streaming only — download unavailable.",
+                        suggestion = "Tap Retry or watch online.",
                         category = AppErrorCategory.STREAM_UNAVAILABLE,
                         badgeText = "STREAM ONLY"
                     ),
@@ -544,7 +561,12 @@ fun DownloadOptionsBottomSheet(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Audio Dropdown Pill
+                        // Audio Dropdown Pill + Mochi | Kuro Server Switcher
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         Box {
                             Row(
                                 modifier = Modifier
@@ -656,6 +678,27 @@ fun DownloadOptionsBottomSheet(
                                     }
                                 }
                             }
+                        }
+
+                            MaQiSegmentedControl(
+                                options = listOf("Mochi", "Kuro"),
+                                selectedIndex = if (selectedSourceServer == "Kuro") 1 else 0,
+                                onSelect = { idx ->
+                                    val next = if (idx == 1) "Kuro" else "Mochi"
+                                    if (next != selectedSourceServer) {
+                                        selectedSourceServer = next
+                                        selectedQualityKey = ""
+                                    }
+                                },
+                                height = 34.dp,
+                                containerColor = MaQiDesign.CardElevated,
+                                indicatorColor = themeColor,
+                                selectedTextColor = onThemeColor,
+                                borderColor = MaQiDesign.BorderStrong,
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .testTag("download_server_switcher")
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -836,14 +879,13 @@ fun DownloadOptionsBottomSheet(
                             onClick = {
                                 val qItem = activeQuality ?: return@Button
                                 val reqs = episodesToDownload.map { ep ->
-                                    val isSamePreExtractedEp = isUsingInitialDub &&
-                                        ep.seasonNumber == effectiveSeason &&
+                                    val isSamePreExtractedEp = ep.seasonNumber == effectiveSeason &&
                                         ep.episodeNumber == effectiveEpisode &&
                                         qItem.directUrl.isNotBlank()
                                     val rawUrl = ep.pageUrl.ifBlank {
                                         "tmdb://tv/$animeId/${ep.seasonNumber}/${ep.episodeNumber}"
                                     }
-                                    val finalUrl = appendDubQuery(rawUrl, selectedDubSubjectId)
+                                    val finalUrl = appendDubQuery(rawUrl, selectedDubSubjectId, selectedSrcQueryValue)
                                     DownloadManager.BatchDownloadRequest(
                                         animeId = animeId,
                                         animeTitle = animeTitle,
@@ -929,7 +971,7 @@ fun DownloadOptionsBottomSheet(
                                 onStartDownload = {
                                     val headersJson = encodeHeadersJson(item.headers)
                                     val subtitlesJson = encodeSubtitlesJson(item.subtitles)
-                                    val finalPageUrl = appendDubQuery(pageUrl, selectedDubSubjectId)
+                                    val finalPageUrl = appendDubQuery(pageUrl, selectedDubSubjectId, selectedSrcQueryValue)
                                     DownloadManager.startDownload(
                                         context = context,
                                         animeId = animeId,
@@ -1144,16 +1186,20 @@ private fun BulkEpisodeCheckRow(
     }
 }
 
-private fun appendDubQuery(rawUrl: String, dubSubjectId: String): String {
-    if (dubSubjectId.isBlank()) return rawUrl
-    val normalized = if (rawUrl.startsWith("moviebox://", ignoreCase = true)) {
+private fun appendDubQuery(rawUrl: String, dubSubjectId: String, srcParam: String = ""): String {
+    var normalized = if (rawUrl.startsWith("moviebox://", ignoreCase = true)) {
         "tmdb://tv/${rawUrl.removePrefix("moviebox://")}"
     } else {
         rawUrl
     }
     if (!normalized.startsWith("tmdb://", ignoreCase = true)) return normalized
-    if (normalized.contains("dub=", ignoreCase = true)) return normalized
-    return if (normalized.contains("?")) "$normalized&dub=$dubSubjectId" else "$normalized?dub=$dubSubjectId"
+    if (dubSubjectId.isNotBlank() && !normalized.contains("dub=", ignoreCase = true)) {
+        normalized = if (normalized.contains("?")) "$normalized&dub=$dubSubjectId" else "$normalized?dub=$dubSubjectId"
+    }
+    if (srcParam.isNotBlank() && !normalized.contains("src=", ignoreCase = true)) {
+        normalized = if (normalized.contains("?")) "$normalized&src=$srcParam" else "$normalized?src=$srcParam"
+    }
+    return normalized
 }
 
 private fun formatMbSize(mb: Double): String = if (mb >= 1024.0) {

@@ -135,7 +135,7 @@ fun AnimeDetailsScreen(
             listOf(
                 DetailsServerItem(
                     id = if (isCastle) "CASTLE_DIRECT" else "MOVIEBOX_DIRECT",
-                    title = if (isCastle) "Castle HD Stream" else "Direct HD Stream",
+                    title = if (isCastle) "Kuro HD Stream" else "Direct HD Stream",
                     badge = if (isCastle) "BACKUP" else "1080p",
                     description = "Fast ad-free native player with auto-backup failover"
                 )
@@ -572,47 +572,6 @@ fun AnimeDetailsScreen(
                     modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
                 )
 
-                // Inline Audio / Dub Switcher Pills (shown when MovieBox title has multiple audio dubs)
-                if (isMovieBox && movieBoxDubs.size > 1 && onSelectDub != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("moviebox_dub_switcher_row")
-                    ) {
-                        items(movieBoxDubs, key = { "${it.subjectId}_${it.language}" }) { dub ->
-                            val isActiveDub = dub.subjectId == anime.rawId
-                            Surface(
-                                onClick = {
-                                    if (!isActiveDub) {
-                                        triggerHaptic()
-                                        onSelectDub(dub)
-                                    }
-                                },
-                                shape = RoundedCornerShape(50),
-                                color = if (isActiveDub) themeColor else Color(0xFF1A1A22),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isActiveDub) themeColor else Color.White.copy(alpha = 0.14f)
-                                ),
-                                modifier = Modifier.testTag("dub_pill_${dub.language.lowercase()}")
-                            ) {
-                                Text(
-                                    text = dub.language,
-                                    color = if (isActiveDub) onThemeColor else Color.White.copy(alpha = 0.88f),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isActiveDub) FontWeight.Bold else FontWeight.Medium,
-                                    fontFamily = MazzardFontFamily,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 3. Metadata Row: Year • [ TV-MA ] • Duration / Seasons • [IMDb] Score • Small [▶ Trailer] Pill
@@ -693,55 +652,6 @@ fun AnimeDetailsScreen(
                         malRating = anime.malRating
                     )
 
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    // Compact "Trailer" Pill -> Plays Direct MP4 Trailer in-app when available, else YouTube
-                    Row(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .height(28.dp)
-                            .pressScaleEffect(0.94f)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .hapticClickable {
-                                triggerHaptic()
-                                if (!anime.directTrailerUrl.isNullOrBlank()) {
-                                    showDirectTrailerDialog = true
-                                } else {
-                                    val ytUrl = if (!tmdbTrailerKey.isNullOrBlank()) {
-                                        "https://www.youtube.com/watch?v=$tmdbTrailerKey"
-                                    } else {
-                                        val query = android.net.Uri.encode("${anime.displayTitle} ${anime.seasonYear ?: ""} official trailer".trim())
-                                        "https://www.youtube.com/results?search_query=$query"
-                                    }
-                                    try {
-                                        val intent = android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse(ytUrl)
-                                        )
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) { }
-                                }
-                            }
-                            .padding(horizontal = 9.dp)
-                            .testTag("trailer_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleOutline,
-                            contentDescription = "Watch Trailer",
-                            tint = themeColor,
-                            modifier = Modifier.size(13.5.dp)
-                        )
-                        Text(
-                            text = "Trailer",
-                            color = PureWhite,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = MazzardFontFamily
-                        )
-                    }
                 }
 
                 if (!directorNames.isNullOrBlank()) {
@@ -778,12 +688,12 @@ fun AnimeDetailsScreen(
                         ?.takeIf { it.isNotBlank() }
                         ?: "Watch ${anime.displayTitle} in full HD with multi-audio and subtitles."
                 }
-                com.example.ui.components.ExpandableText(
+                Text(
                     text = cleanDescription,
-                    collapsedMaxLines = 3,
-                    textColor = Color(0xFFD0D0D6),
-                    toggleColor = themeColor,
-                    fadeColor = PureBlack,
+                    color = Color(0xFFD0D0D6),
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    fontFamily = MazzardFontFamily,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 

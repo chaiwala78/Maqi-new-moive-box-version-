@@ -21,7 +21,7 @@ function notFound() {
   });
 }
 
-function jsonResp(data, status = 200) {
+function jsonResp(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -29,6 +29,7 @@ function jsonResp(data, status = 200) {
       "Cache-Control": "no-store, private",
       "X-Content-Type-Options": "nosniff",
       "X-Robots-Tag": "noindex, nofollow, noarchive",
+      ...extraHeaders,
     },
   });
 }
@@ -225,46 +226,103 @@ async function handlePing(request, env) {
       : now;
   const lastActiveDay = toUtcDay(now);
 
-  await env.DB.batch([
+  const existing = await env.DB.prepare(
+    `SELECT is_guest, uid, app_version, app_version_code, last_active_day, country
+     FROM devices WHERE device_id = ?`
+  ).bind(deviceId).first();
+
+  if (existing) {
+    const sameDay = existing.last_active_day === lastActiveDay;
+    const sameGuest = Number(existing.is_guest) === isGuest;
+    const sameVersion = existing.app_version === appVersion && Number(existing.app_version_code) === appVersionCode;
+    const sameUid = isGuest === 1 || !uid || existing.uid === uid;
+    if (sameDay && sameGuest && sameVersion && sameUid) {
+      // Zero D1 writes for duplicate same-day pings!
+      return jsonResp({ ok: true, country, day: lastActiveDay, skipped: "deduped" }, 200);
+    }
+
+    const nextCountry = country !== "XX" ? country : (existing.country || "XX");
+    const nextUid = isGuest === 0 && uid ? uid : (existing.uid || "");
+    const stmts = [
+      env.DB.prepare(
+        `UPDATE devices SET
+          is_guest = ?,
+          uid = ?,
+          device_model = ?,
+          android_version = ?,
+          android_release = ?,
+          app_version = ?,
+          app_version_code = ?,
+          country = ?,
+          last_active_at = ?,
+          last_active_day = ?,
+          app_opens = app_opens + 1
+         WHERE device_id = ?`
+      ).bind(
+        isGuest,
+        nextUid,
+        deviceModel,
+        androidVersion,
+        androidRelease,
+        appVersion,
+        appVersionCode,
+        nextCountry,
+        now,
+        lastActiveDay,
+        deviceId
+      ),
+    ];
+    if (!sameDay) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO daily_active (day_key, device_id, is_guest) VALUES (?, ?, ?)`
+        ).bind(lastActiveDay, deviceId, isGuest)
+      );
+    } else if (!sameGuest && isGuest === 0) {
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE daily_active SET is_guest = 0 WHERE day_key = ? AND device_id = ?`
+        ).bind(lastActiveDay, deviceId)
+      );
+    }
+    await env.DB.batch(stmts);
+    return jsonResp({ ok: true, country: nextCountry, day: lastActiveDay }, 200);
+  }
+
+  const insertRes = await env.DB.prepare(
+    `INSERT OR IGNORE INTO devices (
+      device_id, is_guest, uid, device_model, android_version, android_release,
+      app_version, app_version_code, country, first_seen_at, last_active_at, last_active_day, app_opens
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+  ).bind(
+    deviceId,
+    isGuest,
+    uid,
+    deviceModel,
+    androidVersion,
+    androidRelease,
+    appVersion,
+    appVersionCode,
+    country,
+    firstSeenAt,
+    now,
+    lastActiveDay
+  ).run();
+
+  const newFollowups = [
     env.DB.prepare(
-      `INSERT INTO devices (
-        device_id, is_guest, uid, device_model, android_version, android_release,
-        app_version, app_version_code, country, first_seen_at, last_active_at, last_active_day, app_opens
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-      ON CONFLICT(device_id) DO UPDATE SET
-        is_guest = excluded.is_guest,
-        uid = CASE WHEN excluded.is_guest = 0 AND excluded.uid != '' THEN excluded.uid ELSE devices.uid END,
-        device_model = excluded.device_model,
-        android_version = excluded.android_version,
-        android_release = excluded.android_release,
-        app_version = excluded.app_version,
-        app_version_code = excluded.app_version_code,
-        country = CASE WHEN excluded.country != 'XX' THEN excluded.country ELSE devices.country END,
-        first_seen_at = MIN(devices.first_seen_at, excluded.first_seen_at),
-        last_active_at = MAX(devices.last_active_at, excluded.last_active_at),
-        last_active_day = CASE WHEN excluded.last_active_at >= devices.last_active_at THEN excluded.last_active_day ELSE devices.last_active_day END,
-        app_opens = devices.app_opens + 1`
-    ).bind(
-      deviceId,
-      isGuest,
-      uid,
-      deviceModel,
-      androidVersion,
-      androidRelease,
-      appVersion,
-      appVersionCode,
-      country,
-      firstSeenAt,
-      now,
-      lastActiveDay
-    ),
-    env.DB.prepare(
-      `INSERT INTO daily_active (day_key, device_id, is_guest)
-       VALUES (?, ?, ?)
-       ON CONFLICT(day_key, device_id) DO UPDATE SET
-         is_guest = MIN(daily_active.is_guest, excluded.is_guest)`
+      `INSERT OR IGNORE INTO daily_active (day_key, device_id, is_guest) VALUES (?, ?, ?)`
     ).bind(lastActiveDay, deviceId, isGuest),
-  ]);
+  ];
+  if (Number(insertRes?.meta?.changes || 0) === 1) {
+    newFollowups.push(
+      env.DB.prepare(
+        `INSERT INTO meta_counters (key, val) VALUES ('total_installs', 1)
+         ON CONFLICT(key) DO UPDATE SET val = val + 1`
+      )
+    );
+  }
+  await env.DB.batch(newFollowups);
 
   return jsonResp({ ok: true, country, day: lastActiveDay }, 200);
 }
@@ -470,7 +528,7 @@ async function handleMetrics(env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (isBrowserOrScraperProbe(request)) {
       return notFound();
     }
@@ -499,6 +557,39 @@ export default {
       }
     }
 
+    if (pathname === "/stats" && request.method === "GET") {
+      const cache = typeof caches !== "undefined" ? caches.default : null;
+      const cacheKey = new Request(`${url.origin}/stats`, { method: "GET" });
+      if (cache) {
+        const cached = await cache.match(cacheKey);
+        if (cached) return cached;
+      }
+      try {
+        const todayKey = toUtcDay(Date.now());
+        const [totalRes, activeRes] = await env.DB.batch([
+          env.DB.prepare(`SELECT val FROM meta_counters WHERE key = 'total_installs'`),
+          env.DB.prepare(`SELECT COUNT(*) AS activeToday FROM daily_active WHERE day_key = ?`).bind(todayKey),
+        ]);
+        let totalInstalls = Number(totalRes?.results?.[0]?.val ?? -1);
+        if (totalInstalls < 0) {
+          const fallbackRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM devices`).first();
+          totalInstalls = Number(fallbackRow?.c || 0);
+        }
+        const activeToday = Number(activeRes?.results?.[0]?.activeToday || 0);
+        const resp = jsonResp(
+          { totalInstalls, activeToday },
+          200,
+          { "Cache-Control": "public, max-age=300, s-maxage=1800" }
+        );
+        if (cache && ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+        }
+        return resp;
+      } catch (err) {
+        return jsonResp({ error: "Stats query failed" }, 500);
+      }
+    }
+
     if (pathname === "/metrics" && request.method === "GET") {
       if (!verifyAdminKey(request, env)) return notFound();
       try {
@@ -514,10 +605,18 @@ export default {
       if (!/^[a-zA-Z0-9._:-]{6,96}$/.test(deviceId)) {
         return jsonResp({ error: "Invalid deviceId" }, 400);
       }
-      await env.DB.batch([
+      const delRes = await env.DB.prepare("DELETE FROM devices WHERE device_id = ?").bind(deviceId).run();
+      const cleanup = [
         env.DB.prepare("DELETE FROM daily_active WHERE device_id = ?").bind(deviceId),
-        env.DB.prepare("DELETE FROM devices WHERE device_id = ?").bind(deviceId),
-      ]);
+      ];
+      if (Number(delRes?.meta?.changes || 0) === 1) {
+        cleanup.push(
+          env.DB.prepare(
+            "UPDATE meta_counters SET val = CASE WHEN val > 0 THEN val - 1 ELSE 0 END WHERE key = 'total_installs'"
+          )
+        );
+      }
+      await env.DB.batch(cleanup);
       return jsonResp({ ok: true, deleted: deviceId });
     }
 

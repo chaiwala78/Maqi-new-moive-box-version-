@@ -134,7 +134,7 @@ fun CommunityJoinDialog(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Get release updates, request titles, and reach support directly on Telegram.",
+                    text = "Updates, requests & support on Telegram.",
                     color = Color(0xFF9E9EA8),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -174,7 +174,7 @@ fun CommunityJoinDialog(
                 Button(
                     onClick = {
                         runCatching {
-                            val url = AppShareConfig.telegramUrl.ifBlank { "https://t.me/maqi_anime" }
+                            val url = AppShareConfig.telegramUrl.ifBlank { "https://t.me/maQigc" }
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             context.startActivity(intent)

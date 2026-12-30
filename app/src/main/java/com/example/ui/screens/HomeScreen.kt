@@ -19,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.example.ui.components.maqiEdgeBounce
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -506,11 +507,53 @@ fun HomeScreen(
                     }
                 }
 
+                val isLangTabPinned = selectedCategory.isLanguageCatalogTab
+
                 Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (isLangTabPinned) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(PureBlack)
+                        ) {
+                            HomeHeroTextTabBar(
+                                selectedCategory = selectedCategory,
+                                onSelectCategory = { tab ->
+                                    triggerHaptic()
+                                    onCategorySelect(tab)
+                                },
+                                isFloatingOverHero = false,
+                                isCastleMode = isCastleMode,
+                                backdropAlpha = 1f
+                            )
+                            LanguageCatalogFilterHeader(
+                                tab = selectedCategory,
+                                filter = categoryFeed.languageFilter,
+                                onFilterChange = { updated ->
+                                    onUpdateLanguageFilter(selectedCategory, updated)
+                                }
+                            )
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.06f),
+                                thickness = 0.5.dp
+                            )
+                        }
+                    }
+
                 LazyColumn(
                     state = lazyListState,
-                    contentPadding = PaddingValues(top = if (tabBarHasHero) 0.dp else 48.dp),
-                    modifier = Modifier.fillMaxSize()
+                    contentPadding = PaddingValues(
+                        top = when {
+                            isLangTabPinned -> 8.dp
+                            tabBarHasHero -> 0.dp
+                            else -> 48.dp
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .maqiEdgeBounce()
                 ) {
                     if (selectedCategory == HomeCategoryTab.ALL) {
                         // ==========================================
@@ -654,21 +697,14 @@ fun HomeScreen(
                             }
                         }
 
-                        // ==========================================
-                        // 8. TRENDING REELS (MovieBox ShortTV Reels Player only)
-                        // ==========================================
-                        if (!isCastleMode && hotShortTvShelf != null) {
+                        // 8. TRENDING REELS (Temporarily disconnected — planned for next update)
+                        if (false && !isCastleMode && hotShortTvShelf != null) {
                             item(key = "mb_hot_short_tv", contentType = "clean_shelf") {
                                 MovieBoxCleanShelfRow(
-                                    title = hotShortTvShelf.first,
-                                    items = hotShortTvShelf.second,
+                                    title = hotShortTvShelf!!.first,
+                                    items = hotShortTvShelf!!.second,
                                     onAnimeClick = { clickedId ->
-                                        val clicked = hotShortTvShelf.second.firstOrNull { it.id == clickedId }
-                                        if (clicked != null) {
-                                            onShortTvClick(clicked, hotShortTvShelf.second)
-                                        } else {
-                                            onAnimeClick(clickedId)
-                                        }
+                                        onAnimeClick(clickedId)
                                     },
                                     onSeeAllClick = onSeeAllClickLocal
                                 )
@@ -851,18 +887,9 @@ fun HomeScreen(
                         }
                     } else if (selectedCategory.isLanguageCatalogTab) {
                         // ==========================================
-                        // LANGUAGE FILTER CATALOG TABS (Hindi / Tamil / Telugu)
-                        // Exact MovieBox 1:1: No Hero -> Sub-type tabs -> Genre/Country/Year filters -> 3-col Grid
+                        // LANGUAGE FILTER CATALOG TABS (Hindi / Tamil / Telugu / Indian)
+                        // Header & filters are pinned above LazyColumn so only the grid scrolls
                         // ==========================================
-                        item(key = "lang_filter_header_${selectedCategory.name}", contentType = "lang_filter") {
-                            LanguageCatalogFilterHeader(
-                                tab = selectedCategory,
-                                filter = categoryFeed.languageFilter,
-                                onFilterChange = { updated ->
-                                    onUpdateLanguageFilter(selectedCategory, updated)
-                                }
-                            )
-                        }
 
                         if (categoryFeed.isLoading && categoryFeed.items.isEmpty()) {
                             item(key = "lang_loading_${selectedCategory.name}", contentType = "loading") {
@@ -1470,20 +1497,23 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(100.dp))
                     }
                 }
+                }
 
-                // Pinned Home category tab bar: floats transparently over Hero banner at top,
-                // transitions smoothly to a dark translucent bar when scrolled down.
-                HomeHeroTextTabBar(
-                    selectedCategory = selectedCategory,
-                    onSelectCategory = { tab ->
-                        triggerHaptic()
-                        onCategorySelect(tab)
-                    },
-                    isFloatingOverHero = tabBarHasHero,
-                    isCastleMode = isCastleMode,
-                    backdropAlpha = tabBarBackdropAlpha,
-                    modifier = Modifier.align(Alignment.TopStart)
-                )
+                // Pinned Home category tab bar for Hero/standard tabs: floats transparently over Hero banner at top,
+                // transitions smoothly to a solid black bar when scrolled down.
+                if (!isLangTabPinned) {
+                    HomeHeroTextTabBar(
+                        selectedCategory = selectedCategory,
+                        onSelectCategory = { tab ->
+                            triggerHaptic()
+                            onCategorySelect(tab)
+                        },
+                        isFloatingOverHero = tabBarHasHero,
+                        isCastleMode = isCastleMode,
+                        backdropAlpha = tabBarBackdropAlpha,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
                 }
                 }
             }
@@ -1678,7 +1708,7 @@ private fun HomeCategoryPillBar(
     val themeColor = LocalThemeColor.current
     val onTheme = if (themeColor.luminance() > 0.55f) Color.Black else Color.White
     val rowState = rememberLazyListState()
-    val tabs = remember { HomeCategoryTab.entries }
+    val tabs = remember { HomeCategoryTab.entries.filter { it != HomeCategoryTab.SHORT_TV } }
 
     LaunchedEffect(selectedCategory) {
         val idx = tabs.indexOf(selectedCategory)

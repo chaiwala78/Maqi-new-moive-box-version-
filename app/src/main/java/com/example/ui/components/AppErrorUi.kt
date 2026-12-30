@@ -97,30 +97,30 @@ object AppErrorFormatter {
             } ?: throwable
         return when (rootCause) {
             is StorageFullException -> AppErrorInfo(
-                title = "Storage Almost Full",
-                message = "Your device has less than 50 MB of free space left to save this download.",
-                suggestion = "Free up some storage space or delete watched downloads, then tap Retry.",
+                title = "Storage Full",
+                message = "Not enough free space (< 50 MB).",
+                suggestion = "Free up space and retry.",
                 category = AppErrorCategory.STORAGE_FULL,
                 badgeText = "LOW STORAGE"
             )
             is UnknownHostException -> AppErrorInfo(
-                title = "No Internet Connection",
-                message = "Unable to reach the server. Your internet connection appears offline or unstable.",
-                suggestion = "Check your Wi-Fi or mobile data and tap Retry.",
+                title = "No Internet",
+                message = "Check your connection.",
+                suggestion = "Turn on Wi-Fi or data and retry.",
                 category = AppErrorCategory.OFFLINE,
                 badgeText = "NO INTERNET"
             )
             is SocketTimeoutException -> AppErrorInfo(
-                title = "Connection Timed Out",
-                message = "The server took too long to respond while loading this $fallbackContext.",
-                suggestion = "Your network may be slow or the server is busy. Tap Retry to resume right where it left off.",
+                title = "Timed Out",
+                message = "Server took too long to respond.",
+                suggestion = "Tap Retry.",
                 category = AppErrorCategory.TIMEOUT,
                 badgeText = "TIMED OUT"
             )
             is ConnectException, is SocketException, is EOFException, is SSLException -> AppErrorInfo(
-                title = "Connection Interrupted",
-                message = "The network connection dropped before the $fallbackContext could finish.",
-                suggestion = "Your progress is saved. Tap Retry once your connection stabilizes.",
+                title = "Connection Lost",
+                message = "Network dropped mid-$fallbackContext.",
+                suggestion = "Progress saved. Tap Retry.",
                 category = AppErrorCategory.OFFLINE,
                 badgeText = "INTERRUPTED"
             )
@@ -135,40 +135,40 @@ object AppErrorFormatter {
 
         return when {
             lower.contains("storage") || lower.contains("enospc") || lower.contains("no space") -> AppErrorInfo(
-                title = "Storage Almost Full",
-                message = "Not enough free storage space left on your device to save this file.",
-                suggestion = "Delete old downloads or free up space, then tap Retry.",
+                title = "Storage Full",
+                message = "Not enough space to save this file.",
+                suggestion = "Free up space and retry.",
                 category = AppErrorCategory.STORAGE_FULL,
                 badgeText = "LOW STORAGE"
             )
             lower.contains("unknownhost") || lower.contains("unable to resolve host") ||
                 lower.contains("no address associated") || lower.contains("network is unreachable") ||
                 lower.contains("offline") -> AppErrorInfo(
-                title = "No Internet Connection",
-                message = "You appear to be offline. Please check your Wi-Fi or mobile data connection.",
-                suggestion = "Reconnect to the internet and tap Retry.",
+                title = "No Internet",
+                message = "You appear to be offline.",
+                suggestion = "Reconnect and tap Retry.",
                 category = AppErrorCategory.OFFLINE,
                 badgeText = "OFFLINE"
             )
             lower.contains("timeout") || lower.contains("timed out") -> AppErrorInfo(
-                title = "Connection Timed Out",
-                message = "The streaming server responded too slowly.",
-                suggestion = "Tap Retry to reconnect automatically without losing progress.",
+                title = "Timed Out",
+                message = "Server responded too slowly.",
+                suggestion = "Tap Retry.",
                 category = AppErrorCategory.TIMEOUT,
                 badgeText = "TIMED OUT"
             )
             lower.contains("403") || lower.contains("401") || lower.contains("410") || lower.contains("expired") -> AppErrorInfo(
-                title = "Stream Link Expired",
-                message = "The temporary download link from this server expired.",
-                suggestion = "Tap Retry to fetch a fresh stream link automatically.",
+                title = "Link Expired",
+                message = "Server link has expired.",
+                suggestion = "Tap Retry for a fresh link.",
                 category = AppErrorCategory.LINK_EXPIRED,
                 badgeText = "LINK EXPIRED"
             )
             lower.contains("429") || lower.contains("500") || lower.contains("502") ||
                 lower.contains("503") || lower.contains("504") || lower.contains("rate limit") -> AppErrorInfo(
-                title = "Server Temporarily Busy",
-                message = "The media server is experiencing heavy traffic right now.",
-                suggestion = "Wait a few seconds and tap Retry, or try switching to another server.",
+                title = "Server Busy",
+                message = "High server traffic right now.",
+                suggestion = "Retry or switch server.",
                 category = AppErrorCategory.SERVER_BUSY,
                 badgeText = "SERVER BUSY"
             )
@@ -176,8 +176,8 @@ object AppErrorFormatter {
                 lower.contains("insufficient data") || lower.contains("no valid") ||
                 lower.contains("failed to extract") || lower.contains("unable to extract") -> AppErrorInfo(
                 title = "Stream Unavailable",
-                message = "This episode's source file isn't available on the selected server right now.",
-                suggestion = "Tap Retry or switch to another server / quality option.",
+                message = "Not available on this server.",
+                suggestion = "Retry or switch server.",
                 category = AppErrorCategory.STREAM_UNAVAILABLE,
                 badgeText = "UNAVAILABLE"
             )
@@ -185,30 +185,30 @@ object AppErrorFormatter {
                 lower.contains("eof") || lower.contains("broken pipe") ||
                 lower.contains("stream was reset") || lower.contains("abort") ||
                 lower.contains("ssl") -> AppErrorInfo(
-                title = "Connection Interrupted",
-                message = "Your internet connection briefly dropped during the $fallbackContext.",
-                suggestion = "Tap Retry to resume from where it stopped.",
+                title = "Connection Lost",
+                message = "Network dropped during $fallbackContext.",
+                suggestion = "Tap Retry to resume.",
                 category = AppErrorCategory.OFFLINE,
                 badgeText = "INTERRUPTED"
             )
             lower.contains("foreground") || lower.contains("startforeground") -> AppErrorInfo(
-                title = "Background Permission Needed",
-                message = "Android restricted background downloads for MaQi right now.",
-                suggestion = "Open MaQi and tap Retry, or allow notifications & unrestricted battery for MaQi.",
+                title = "Permission Needed",
+                message = "Background downloads restricted.",
+                suggestion = "Allow notifications & retry.",
                 category = AppErrorCategory.GENERIC,
                 badgeText = "RESTRICTED"
             )
             text.isNotBlank() && !looksTechnical(text) -> AppErrorInfo(
                 title = "Something Went Wrong",
                 message = text,
-                suggestion = "Tap Retry to try again.",
+                suggestion = "Tap Retry.",
                 category = AppErrorCategory.GENERIC,
                 badgeText = "ERROR"
             )
             else -> AppErrorInfo(
-                title = "Couldn't Complete ${fallbackContext.replaceFirstChar { it.uppercase() }}",
-                message = "An unexpected error occurred while connecting to the server.",
-                suggestion = "Check your connection and tap Retry.",
+                title = "Couldn't Load ${fallbackContext.replaceFirstChar { it.uppercase() }}",
+                message = "Unable to connect right now.",
+                suggestion = "Tap Retry.",
                 category = AppErrorCategory.GENERIC,
                 badgeText = "ERROR"
             )

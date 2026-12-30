@@ -255,8 +255,7 @@ object DeviceTelemetryManager {
             }
         }
 
-        val stateChanged = forceFirestoreSync ||
-            (isGuest != cachedIsGuest) ||
+        val stateChanged = (isGuest != cachedIsGuest) ||
             (currentAppVersion != cachedAppVersion)
 
         // Primary & sole presence sink: Cloudflare D1 Edge Telemetry Worker (HMAC-SHA256 signed).

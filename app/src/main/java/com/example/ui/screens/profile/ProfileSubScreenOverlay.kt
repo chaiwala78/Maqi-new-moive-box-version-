@@ -459,7 +459,7 @@ fun ProfileSubScreenOverlay(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Encountering streaming buffers, app bugs, or have feature demands? Leave details and our team will get back to you:",
+                                        text = "Tell us what went wrong.",
                                         color = SecondaryTextColor,
                                         fontSize = 12.sp
                                     )
@@ -523,9 +523,9 @@ fun ProfileSubScreenOverlay(
                                         border = BorderStroke(1.dp, CardBorderColor)
                                     ) {
                                         Column(modifier = Modifier.padding(12.dp)) {
-                                            Text("Q: Why are video players loading slowly?", color = AccentBrandRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("Q: Why is a video buffering?", color = AccentBrandRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                             Spacer(modifier = Modifier.height(4.dp))
-                                            Text("A: Stream servers sometimes experience transient congestion. You can switch video playback streams inside Settings directly during actively hosting items.", color = SecondaryTextColor, fontSize = 11.sp)
+                                            Text("A: Switch server inside player settings.", color = SecondaryTextColor, fontSize = 11.sp)
                                         }
                                     }
                                 }
@@ -559,7 +559,7 @@ fun ProfileSubScreenOverlay(
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
-                                        text = "Join our community hub! Stay tuned with season premier releases, discuss episodes, report platform issues, and participate in requesting upcoming custom app features.",
+                                        text = "Updates, requests & support on Telegram.",
                                         color = SecondaryTextColor,
                                         fontSize = 13.sp,
                                         textAlign = TextAlign.Center,

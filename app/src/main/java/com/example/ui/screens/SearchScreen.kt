@@ -561,7 +561,7 @@ fun SearchScreen(
                                 LottieEmptyState(
                                     assetName = "empty_search.json",
                                     title = "No Matches Found in $activeGenre",
-                                    message = "We couldn't find any web series under $activeGenre matching your criteria. Try selecting another category or clear filters!",
+                                    message = "No $activeGenre titles found. Try another filter.",
                                     actionLabel = if (activeGenre.equals("Action", ignoreCase = true)) "Retry" else "Clear Filter",
                                     onActionClick = {
                                         onQueryChange("")

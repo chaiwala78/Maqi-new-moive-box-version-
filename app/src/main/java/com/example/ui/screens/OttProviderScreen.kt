@@ -382,7 +382,7 @@ fun OttProviderScreen(
                             ) {
                                 LottieEmptyState(
                                     title = "No $selectedFilter Found",
-                                    message = "Try switching to ALL to browse all loaded titles on $platformName.",
+                                    message = "Switch to ALL to see more titles.",
                                     actionLabel = "Show All",
                                     onActionClick = { selectedFilter = "ALL" }
                                 )

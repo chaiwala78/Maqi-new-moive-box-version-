@@ -459,6 +459,10 @@ fun MediaPlayerScreen(
                     }
                 }
             }
+            val playerSwitchScope = rememberCoroutineScope()
+            var isSwitchingServer by remember(effectiveAnimeId, seasonNumber, episodeNumber) { mutableStateOf(false) }
+            val activeServerLabel = if (activeDirectResult.sourceName.contains("Castle", ignoreCase = true)) "Kuro" else "Mochi"
+
             NativePlayerScreen(
                 result = activeDirectResult,
                 title = anime?.displayTitle?.takeIf { it.isNotBlank() } ?: title,
@@ -485,6 +489,52 @@ fun MediaPlayerScreen(
                 } else null,
                 isFullscreen = true,
                 onToggleFullscreen = null,
+                externalServers = if (isPlayingOffline) emptyList() else listOf("Mochi", "Kuro"),
+                selectedExternalServer = activeServerLabel,
+                onSelectExternalServer = if (isPlayingOffline) null else { srv ->
+                    if (!isSwitchingServer && srv != activeServerLabel) {
+                        isSwitchingServer = true
+                        com.example.ui.components.MaQiToaster.info("Switching to $srv...")
+                        playerSwitchScope.launch {
+                            val switched = try {
+                                if (srv == "Kuro") {
+                                    com.example.data.castle.CastleStreamBridge.resolveToExtractResult(
+                                        localId = if (isCastleTarget) effectiveAnimeId else 0,
+                                        anime = if (isCastleTarget) anime else anime?.copy(id = 0, rawId = null),
+                                        titleFallback = title,
+                                        seasonNumber = seasonNumber,
+                                        episodeNumber = episodeNumber,
+                                        languageIdOrName = if (isCastleTarget) activeDubSubjectId.ifBlank { activeDubLanguage } else null
+                                    )
+                                } else {
+                                    com.example.data.castle.CastleStreamBridge.resolveMovieBoxBackup(
+                                        anime = anime,
+                                        titleFallback = title,
+                                        seasonNumber = seasonNumber,
+                                        episodeNumber = episodeNumber,
+                                        audioLabelOverride = activeDubLanguage
+                                    )
+                                }
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                isSwitchingServer = false
+                            }
+                            if (switched != null && switched.url.isNotBlank()) {
+                                directExtractResult = switched
+                                com.example.ui.components.MaQiToaster.success("Switched to $srv")
+                            } else {
+                                val reason = if (srv == "Kuro") {
+                                    com.example.data.castle.CastleStreamBridge.lastErrorMessage?.takeIf { it.isNotBlank() }
+                                        ?: "Unavailable on Kuro for this title"
+                                } else {
+                                    "Unavailable on Mochi for this title"
+                                }
+                                com.example.ui.components.MaQiToaster.warning("$srv: $reason")
+                            }
+                        }
+                    }
+                },
                 audioDubs = availableDubs,
                 selectedAudioDubSubjectId = activeDubSubjectId,
                 onSelectAudioDub = { dub ->
@@ -522,7 +572,7 @@ fun MediaPlayerScreen(
                         )
                     }
                 },
-                onLoadBackup1080p = if (!isPlayingOffline && isCastleTarget) {
+                onLoadBackup1080p = if (!isPlayingOffline && (isCastleTarget || activeDirectResult.sourceName.contains("Castle", ignoreCase = true))) {
                     {
                         com.example.data.castle.CastleStreamBridge.fetchMovieBoxUpgrade(
                             primary = activeDirectResult,
@@ -596,25 +646,21 @@ fun MediaPlayerScreen(
 
                     val errorTitle = when {
                         isCastlePreviewOnly && (activeMode == com.example.data.castle.ContentSourceMode.CASTLE || isCastleTarget) ->
-                            "Preview Only on Castle"
+                            "Preview Only on Kuro"
                         activeMode == com.example.data.castle.ContentSourceMode.CASTLE || isCastleTarget ->
-                            if (activeMode == com.example.data.castle.ContentSourceMode.AUTO) "Stream Busy or Unavailable" else "Unavailable on Castle"
-                        activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX -> "Unavailable on MovieBox"
+                            if (activeMode == com.example.data.castle.ContentSourceMode.AUTO) "Stream Busy or Unavailable" else "Unavailable on Kuro"
+                        activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX -> "Unavailable on Mochi"
                         else -> "Direct Stream Busy or Unavailable"
                     }
                     val errorDesc = when {
                         backupErrorNote != null -> backupErrorNote!!
                         activeMode == com.example.data.castle.ContentSourceMode.CASTLE && isCastlePreviewOnly ->
-                            "Castle only returned a short preview for this title. You can play the full stream via MovieBox backup without changing your Castle setting."
+                            "Preview only. Play full via Mochi."
                         activeMode == com.example.data.castle.ContentSourceMode.CASTLE ->
-                            if (!castleReason.isNullOrBlank()) {
-                                "$castleReason. You can retry Castle or play via MovieBox backup."
-                            } else {
-                                "Castle didn't return a playable stream for this title. You can retry Castle or play via MovieBox backup."
-                            }
+                            if (!castleReason.isNullOrBlank()) "$castleReason." else "Try Mochi or retry."
                         activeMode == com.example.data.castle.ContentSourceMode.MOVIEBOX ->
-                            "MovieBox didn't return a playable stream for this title (no Castle backup in MovieBox Only mode)."
-                        else -> "Direct HD stream couldn't connect right now. Tap Retry to try again."
+                            "Unavailable on Mochi right now."
+                        else -> "Stream failed. Tap Retry."
                     }
                     Text(
                         text = errorTitle,
@@ -654,7 +700,7 @@ fun MediaPlayerScreen(
                                         directExtractResult = backupResult
                                         overlayStepIndex = 3
                                     } else {
-                                        backupErrorNote = "Full stream wasn't found on MovieBox backup either. Try retrying or switching audio/source."
+                                        backupErrorNote = "Not found on Mochi either. Try retrying or switching audio."
                                     }
                                 }
                             },
@@ -667,9 +713,9 @@ fun MediaPlayerScreen(
                         ) {
                             Text(
                                 text = when {
-                                    isTryingMovieBoxBackup -> "Loading MovieBox..."
-                                    isMovie -> "Play Full Movie (MovieBox)"
-                                    else -> "Play on MovieBox Backup"
+                                    isTryingMovieBoxBackup -> "Loading Mochi..."
+                                    isMovie -> "Play Full Movie (Mochi)"
+                                    else -> "Play on Mochi"
                                 },
                                 color = LocalOnThemeColor.current,
                                 fontWeight = FontWeight.Bold
@@ -685,7 +731,7 @@ fun MediaPlayerScreen(
                                 },
                                 modifier = Modifier.testTag("watch_castle_preview_btn")
                             ) {
-                                Text("Watch Castle Preview", color = PureWhite, fontWeight = FontWeight.SemiBold)
+                                Text("Watch Kuro Preview", color = PureWhite, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
@@ -697,7 +743,7 @@ fun MediaPlayerScreen(
                             },
                             modifier = Modifier.testTag("retry_direct_stream_btn")
                         ) {
-                            Text("Retry Castle", color = PureWhite.copy(alpha = 0.8f))
+                            Text("Retry Kuro", color = PureWhite.copy(alpha = 0.8f))
                         }
                     } else {
                         Button(

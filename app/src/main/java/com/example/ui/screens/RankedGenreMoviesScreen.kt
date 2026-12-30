@@ -233,7 +233,7 @@ fun RankedGenreMoviesScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "We couldn't find titles in this collection. Try refreshing or check back soon.",
+                        text = "No titles found. Try refreshing.",
                         color = Color(0xFF9E9EA7),
                         fontSize = 14.sp,
                         fontFamily = MazzardFontFamily

@@ -32,6 +32,14 @@ static const uint8_t kMaskedEdgeSalt[27] = {
     0x3B, 0x53, 0x39
 };
 
+static const uint8_t kMaskedCastleMobSuffix[6] = {
+    0xC5, 0x8E, 0xF3, 0xA4, 0xBB, 0x65
+};
+
+static const uint8_t kMaskedCastleTvSuffix[6] = {
+    0x3C, 0x43, 0xE9, 0xFE, 0xFE, 0x49
+};
+
 // Masked runtime probe paths and hook library markers
 static const uint8_t kProcStatus[17] = {
     0x56, 0xF1, 0xEF, 0xDA, 0xD2, 0xB6, 0x9E, 0x80,
@@ -248,11 +256,21 @@ jstring nativeGetEdgeVaultSalt(JNIEnv* env, jclass /*clazz*/) {
     return decodeVaultSeedToJString(env, kMaskedEdgeSalt, 0xC3, 31);
 }
 
+jstring nativeGetCastleMobSuffix(JNIEnv* env, jclass /*clazz*/) {
+    return decodeVaultSeedToJString(env, kMaskedCastleMobSuffix, 0x91, 23);
+}
+
+jstring nativeGetCastleTvSuffix(JNIEnv* env, jclass /*clazz*/) {
+    return decodeVaultSeedToJString(env, kMaskedCastleTvSuffix, 0x4B, 37);
+}
+
 static const JNINativeMethod kMethods[] = {
     {"nativeVerifyIntegrity", "([BZ)I", reinterpret_cast<void*>(nativeVerifyIntegrity)},
     {"nativeGetRuntimeBaseMask", "()I", reinterpret_cast<void*>(nativeGetRuntimeBaseMask)},
     {"nativeGetMbVaultSeed", "()Ljava/lang/String;", reinterpret_cast<void*>(nativeGetMbVaultSeed)},
     {"nativeGetEdgeVaultSalt", "()Ljava/lang/String;", reinterpret_cast<void*>(nativeGetEdgeVaultSalt)},
+    {"nativeGetCastleMobSuffix", "()Ljava/lang/String;", reinterpret_cast<void*>(nativeGetCastleMobSuffix)},
+    {"nativeGetCastleTvSuffix", "()Ljava/lang/String;", reinterpret_cast<void*>(nativeGetCastleTvSuffix)},
 };
 
 } // namespace

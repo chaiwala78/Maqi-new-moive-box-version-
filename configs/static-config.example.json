@@ -26,13 +26,13 @@
     "moviebox_engine_mode": ""
   },
   "update": {
-    "latest_version_code": 7,
+    "latest_version_code": 9,
     "latest_version_name": "1.6",
     "force_update": false,
-    "min_supported_version": 7,
-    "update_title": "Update Available",
-    "update_changelog": "Performance improvements and bug fixes.",
-    "apk_download_url": "https://maqiii.web.app"
+    "min_supported_version": 1,
+    "update_title": "MaQi v1.6 Update Available",
+    "update_changelog": "Smart/Mochi/Kuro switching, 30k DAU cloud sync optimization, Telegram banner, Share QR & security hardening.",
+    "apk_download_url": "https://github.com/chaiwala78/Chaiwala-/releases/latest"
   },
   "ads": {
     "ads_enabled": true,

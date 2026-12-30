@@ -18,12 +18,17 @@ import {
   SlidersHorizontal,
   Database,
   Clock,
+  Inbox,
+  Bug,
+  Globe,
+  Cloud,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, Poster, Ready, Tag } from "@/components/admin/kit";
 import { Button } from "@/components/ui/button";
 import { changedKeys, useAdmin } from "@/services/store";
 import {
+  APP_UPDATE_DEFAULTS,
   REMOTE_CONFIG_DEFAULTS,
   type AppUpdateConfig,
   type RemoteConfig,
@@ -37,6 +42,9 @@ import {
   publishLiveRemoteConfig,
   type DeviceTelemetryStats,
 } from "@/lib/firebase";
+import { fetchPlaybackErrors, fetchUserReports } from "@/lib/firebase-ops";
+
+const STATIC_CONFIG_CDN_URL = "https://maqi-config.jojo219884.workers.dev/config.json";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -52,22 +60,67 @@ export const Route = createFileRoute("/")({
   component: Overview,
 });
 
+interface CdnStatus {
+  ok: boolean;
+  latencyMs: number;
+  versionCode?: number;
+  versionName?: string;
+}
+
 function Overview() {
   const s = useAdmin();
   const [telemetry, setTelemetry] = useState<DeviceTelemetryStats | null>(null);
   const [remoteCfg, setRemoteCfg] = useState<Partial<RemoteConfig> | null>(null);
   const [otaCfg, setOtaCfg] = useState<AppUpdateConfig | null>(null);
+  const [pendingReports, setPendingReports] = useState<number | null>(null);
+  const [errors24h, setErrors24h] = useState<number | null>(null);
+  const [cdnStatus, setCdnStatus] = useState<CdnStatus | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const [togglingMaint, setTogglingMaint] = useState(false);
 
+  async function probeStaticCdn(): Promise<CdnStatus> {
+    const start = Date.now();
+    try {
+      const res = await fetch(STATIC_CONFIG_CDN_URL, { cache: "no-store" });
+      const latencyMs = Date.now() - start;
+      if (!res.ok) return { ok: false, latencyMs };
+      const json = (await res.json()) as { update?: { latest_version_code?: number; latest_version_name?: string } };
+      return {
+        ok: true,
+        latencyMs,
+        versionCode: json?.update?.latest_version_code,
+        versionName: json?.update?.latest_version_name,
+      };
+    } catch {
+      return { ok: false, latencyMs: Date.now() - start };
+    }
+  }
+
   async function loadOverviewLive() {
-    const [telem, rc, ota] = await Promise.all([
-      fetchDeviceTelemetryStats().catch(() => null),
-      loadLiveRemoteConfig().catch(() => null),
-      loadAppUpdateConfig().catch(() => null),
-    ]);
-    if (telem) setTelemetry(telem);
-    if (rc) setRemoteCfg(rc);
-    if (ota) setOtaCfg(ota);
+    setSyncing(true);
+    try {
+      const [telem, rc, ota, reportsRes, errsRes, cdn] = await Promise.all([
+        fetchDeviceTelemetryStats().catch(() => null),
+        loadLiveRemoteConfig().catch(() => null),
+        loadAppUpdateConfig().catch(() => null),
+        fetchUserReports().catch(() => null),
+        fetchPlaybackErrors().catch(() => null),
+        probeStaticCdn(),
+      ]);
+      if (telem) setTelemetry(telem);
+      if (rc) setRemoteCfg(rc);
+      if (ota) setOtaCfg(ota);
+      if (reportsRes) {
+        setPendingReports(reportsRes.reports.filter((r) => r.status === "pending").length);
+      }
+      if (errsRes) {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        setErrors24h(errsRes.errors.filter((e) => (e.createdAt || 0) >= cutoff).length);
+      }
+      setCdnStatus(cdn);
+    } finally {
+      setSyncing(false);
+    }
   }
 
   useEffect(() => {
@@ -108,6 +161,10 @@ function Overview() {
 
   const maintActive = Boolean(remoteCfg?.maintenance_mode);
   const noticeActive = Boolean(remoteCfg?.announcement_enabled);
+  const otaVersionName = otaCfg?.latest_version_name || APP_UPDATE_DEFAULTS.latest_version_name;
+  const otaVersionCode = otaCfg?.latest_version_code ?? APP_UPDATE_DEFAULTS.latest_version_code;
+  const cdnOutOfSync =
+    cdnStatus?.ok && cdnStatus.versionCode !== undefined && cdnStatus.versionCode !== otaVersionCode;
 
   return (
     <>
@@ -117,10 +174,11 @@ function Overview() {
           <Button
             size="sm"
             variant="outline"
+            disabled={syncing}
             onClick={() => void loadOverviewLive()}
             className="h-8 gap-1.5 text-xs cursor-pointer"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
             Sync Live
           </Button>
         }
@@ -136,6 +194,8 @@ function Overview() {
           ] as const;
           const pending = changedKeys(s).length;
           const hero = d.banners.find((b) => b.enabled);
+          const topVersions = (telemetry?.versionBreakdown ?? []).slice(0, 4);
+          const topCountries = (telemetry?.countryBreakdown ?? []).filter((c) => c.country && c.country !== "XX").slice(0, 4);
 
           const quickLinks = [
             { to: "/banners", label: "Hero Banners", sub: `${d.banners.filter((b) => b.enabled).length} active`, icon: Sparkles },
@@ -144,7 +204,7 @@ function Overview() {
             { to: "/notifications", label: "Push Broadcast", sub: "FCM all_users", icon: Bell },
             { to: "/users", label: "Users & Devices", sub: `${telemetry?.totalDevices ?? 0} tracked`, icon: Users },
             { to: "/analytics", label: "Guest & DAU", sub: `${telemetry?.activeTodayCount ?? 0} today`, icon: Activity },
-            { to: "/app-config", label: "App Config", sub: `v${otaCfg?.latest_version_name || "1.3"}`, icon: SlidersHorizontal },
+            { to: "/app-config", label: "App Config", sub: `v${otaVersionName}`, icon: SlidersHorizontal },
             { to: "/settings", label: "Systems", sub: "Rules & DB", icon: Database },
           ] as const;
 
@@ -165,6 +225,85 @@ function Overview() {
                   </div>
                 </Link>
               )}
+
+              {/* LIVE INFRA & ALERTS STRIP */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <Link
+                  to="/edge-control"
+                  className="glass rounded-2xl border border-border/60 p-3.5 hover:border-primary/40 transition flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Cloud className="h-3.5 w-3.5 text-orange-400" /> maqi-config CDN
+                    </span>
+                    <Tag tone={cdnStatus == null ? "muted" : cdnStatus.ok ? (cdnOutOfSync ? "warning" : "success") : "danger"}>
+                      {cdnStatus == null ? "—" : !cdnStatus.ok ? "Down" : cdnOutOfSync ? "Drift" : "Live"}
+                    </Tag>
+                  </div>
+                  <p className="font-mono text-sm font-bold text-foreground">
+                    {cdnStatus?.ok ? `v${cdnStatus.versionName || "?"} (#${cdnStatus.versionCode ?? "?"})` : "Unreachable"}
+                  </p>
+                  <p className="text-[10px] font-mono text-muted-foreground">
+                    {cdnStatus ? `${cdnStatus.latencyMs}ms · 0 Firestore reads` : "Checking edge CDN..."}
+                  </p>
+                </Link>
+
+                <Link
+                  to="/analytics"
+                  className="glass rounded-2xl border border-border/60 p-3.5 hover:border-primary/40 transition flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Activity className="h-3.5 w-3.5 text-emerald-400" /> D1 Edge Telemetry
+                    </span>
+                    <Tag tone={telemetry?.telemetrySource === "cloudflare-d1" ? "success" : "muted"}>
+                      {telemetry?.telemetrySource === "cloudflare-d1" ? "D1" : "Syncing"}
+                    </Tag>
+                  </div>
+                  <p className="font-mono text-sm font-bold text-foreground">
+                    {telemetry ? `${telemetry.activeTodayCount.toLocaleString()} DAU · ${telemetry.active7dCount.toLocaleString()} WAU` : "—"}
+                  </p>
+                  <p className="text-[10px] font-mono text-muted-foreground">
+                    {telemetry ? `${telemetry.d1LatencyMs ?? 0}ms · +${telemetry.newTodayCount} new today` : "Loading D1 metrics..."}
+                  </p>
+                </Link>
+
+                <Link
+                  to="/inbox"
+                  className="glass rounded-2xl border border-border/60 p-3.5 hover:border-primary/40 transition flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Inbox className="h-3.5 w-3.5 text-blue-400" /> Pending Reports
+                    </span>
+                    <Tag tone={pendingReports && pendingReports > 0 ? "warning" : "success"}>
+                      {pendingReports == null ? "—" : pendingReports > 0 ? "Review" : "Clear"}
+                    </Tag>
+                  </div>
+                  <p className="font-mono text-sm font-bold text-foreground">
+                    {pendingReports ?? "—"} open
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">Broken streams &amp; requests</p>
+                </Link>
+
+                <Link
+                  to="/telemetry"
+                  className="glass rounded-2xl border border-border/60 p-3.5 hover:border-primary/40 transition flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Bug className="h-3.5 w-3.5 text-red-400" /> Playback Errors (24h)
+                    </span>
+                    <Tag tone={errors24h && errors24h > 10 ? "danger" : errors24h && errors24h > 0 ? "warning" : "success"}>
+                      {errors24h == null ? "—" : errors24h > 10 ? "Spike" : "Healthy"}
+                    </Tag>
+                  </div>
+                  <p className="font-mono text-sm font-bold text-foreground">
+                    {errors24h ?? "—"} sampled
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">1% sample · Mochi vs Kuro</p>
+                </Link>
+              </div>
 
               {/* LIVE GUEST / DAU TELEMETRY STRIP */}
               <Link
@@ -205,6 +344,69 @@ function Overview() {
                   <span className="text-xs font-semibold text-primary">Live Telemetry &rarr;</span>
                 </div>
               </Link>
+
+              {/* VERSION ROLLOUT & TOP COUNTRIES */}
+              {(topVersions.length > 0 || topCountries.length > 0) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="glass rounded-2xl border border-border/60 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-foreground">Version Rollout (D1)</span>
+                      <Link to="/analytics" className="text-[11px] text-primary hover:underline">Details &rarr;</Link>
+                    </div>
+                    {topVersions.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No version data yet.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {topVersions.map((v) => (
+                          <div key={`${v.version}-${v.code}`} className="space-y-1">
+                            <div className="flex justify-between text-[11px] font-mono">
+                              <span className="text-foreground font-semibold">
+                                {v.version} <span className="text-muted-foreground">(#{v.code})</span>
+                              </span>
+                              <span className="text-muted-foreground">{v.count.toLocaleString()} ({v.pct}%)</span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-secondary overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-indigo-500"
+                                style={{ width: `${Math.max(3, v.pct)}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="glass rounded-2xl border border-border/60 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <Globe className="h-3.5 w-3.5 text-sky-400" /> Top Regions (D1)
+                      </span>
+                      <Link to="/users" className="text-[11px] text-primary hover:underline">Devices &rarr;</Link>
+                    </div>
+                    {topCountries.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Geo data syncing...</p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {topCountries.map((c) => {
+                          const pct = telemetry?.totalDevices
+                            ? Math.round((c.count / telemetry.totalDevices) * 100)
+                            : 0;
+                          return (
+                            <div
+                              key={c.country}
+                              className="rounded-xl border border-border/60 bg-background/50 px-3 py-2 flex items-center justify-between text-xs font-mono"
+                            >
+                              <span className="font-bold text-foreground">{c.country}</span>
+                              <span className="text-muted-foreground">{c.count} ({pct}%)</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* QUICK APP CONTROLS (1-TAP MAINTENANCE, OTA UPDATE, NOTICE) */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -251,8 +453,13 @@ function Overview() {
                         In-App OTA Update
                       </p>
                       <p className="text-[11px] text-muted-foreground mt-0.5 font-mono">
-                        v{otaCfg?.latest_version_name || "1.3"} (code {otaCfg?.latest_version_code ?? 4})
+                        v{otaVersionName} (code {otaVersionCode})
                       </p>
+                      {cdnOutOfSync && (
+                        <p className="text-[10px] text-amber-400 mt-0.5 font-mono">
+                          CDN is on code {cdnStatus?.versionCode} — sync needed
+                        </p>
+                      )}
                     </div>
                     <Tag tone={otaCfg?.force_update ? "warning" : "muted"}>
                       {otaCfg?.force_update ? "Forced" : "Optional"}
@@ -371,4 +578,3 @@ function Overview() {
     </>
   );
 }
-

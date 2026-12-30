@@ -43,6 +43,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Delete
+import com.example.ui.components.MaQiSwipeAction
+import com.example.ui.components.MaQiSwipeActionsBox
+import com.example.ui.components.maqiEdgeBounce
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -509,7 +512,9 @@ fun DownloadsScreen(
                         } else {
                             LazyColumn(
                                 state = mainListState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .maqiEdgeBounce(),
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
@@ -534,18 +539,42 @@ fun DownloadsScreen(
                                     ) { group ->
                                         if (group.isMovie) {
                                             val prog = group.activeItems.first()
-                                            ActiveMovieDownloadCard(
-                                                progress = prog,
-                                                themeColor = themeColor,
-                                                onPause = { DownloadManager.pauseDownload(context, prog.id) },
-                                                onResume = { DownloadManager.resumeDownload(context, prog.id) },
-                                                onInspectError = { selectedFailedDownload = prog },
-                                                onCancel = {
-                                                    DownloadManager.cancelDownload(context, prog.id)
-                                                    MaQiToaster.info("Download removed")
-                                                },
+                                            val isPaused = prog.state == DownloadState.PAUSED
+                                            com.example.ui.components.MaQiSwipeActionsBox(
+                                                actions = listOf(
+                                                    com.example.ui.components.MaQiSwipeAction(
+                                                        label = if (isPaused) "Resume" else "Pause",
+                                                        icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                                        backgroundColor = Color(0xFF2563EB),
+                                                        onAction = {
+                                                            if (isPaused) DownloadManager.resumeDownload(context, prog.id)
+                                                            else DownloadManager.pauseDownload(context, prog.id)
+                                                        }
+                                                    ),
+                                                    com.example.ui.components.MaQiSwipeAction(
+                                                        label = "Remove",
+                                                        icon = Icons.Outlined.Delete,
+                                                        backgroundColor = Color(0xFFDC2626),
+                                                        onAction = {
+                                                            DownloadManager.cancelDownload(context, prog.id)
+                                                            MaQiToaster.info("Download removed")
+                                                        }
+                                                    )
+                                                ),
                                                 modifier = Modifier.animateItem()
-                                            )
+                                            ) {
+                                                ActiveMovieDownloadCard(
+                                                    progress = prog,
+                                                    themeColor = themeColor,
+                                                    onPause = { DownloadManager.pauseDownload(context, prog.id) },
+                                                    onResume = { DownloadManager.resumeDownload(context, prog.id) },
+                                                    onInspectError = { selectedFailedDownload = prog },
+                                                    onCancel = {
+                                                        DownloadManager.cancelDownload(context, prog.id)
+                                                        MaQiToaster.info("Download removed")
+                                                    }
+                                                )
+                                            }
                                         } else {
                                             SeriesDownloadGroupCard(
                                                 group = group,
@@ -592,19 +621,30 @@ fun DownloadsScreen(
                                                 accentColor = themeColor,
                                                 modifier = Modifier.animateItem()
                                             ) {
-                                                CompletedMovieDownloadCard(
-                                                    item = entity,
-                                                    themeColor = themeColor,
-                                                    watchStatus = watchStatus,
-                                                    onPlay = {
-                                                        if (isValidDownloadedEntity(entity)) {
-                                                            playingDownload = entity
-                                                        } else {
-                                                            MaQiToaster.error("Local file not found on disk")
-                                                        }
-                                                    },
-                                                    onDelete = { itemToDelete = entity }
-                                                )
+                                                com.example.ui.components.MaQiSwipeActionsBox(
+                                                    actions = listOf(
+                                                        com.example.ui.components.MaQiSwipeAction(
+                                                            label = "Delete",
+                                                            icon = Icons.Outlined.Delete,
+                                                            backgroundColor = Color(0xFFDC2626),
+                                                            onAction = { itemToDelete = entity }
+                                                        )
+                                                    )
+                                                ) {
+                                                    CompletedMovieDownloadCard(
+                                                        item = entity,
+                                                        themeColor = themeColor,
+                                                        watchStatus = watchStatus,
+                                                        onPlay = {
+                                                            if (isValidDownloadedEntity(entity)) {
+                                                                playingDownload = entity
+                                                            } else {
+                                                                MaQiToaster.error("Local file not found on disk")
+                                                            }
+                                                        },
+                                                        onDelete = { itemToDelete = entity }
+                                                    )
+                                                }
                                             }
                                         } else {
                                             SeriesDownloadGroupCard(
@@ -902,9 +942,9 @@ fun DownloadsScreen(
                 onDismiss = { showParallelAdDialog = false },
                 titleOverride = "Unlock 3x Parallel Downloads",
                 badgeOverride = "24 Hours • Up to 3 at Once",
-                messageOverride = "View one quick sponsor page to download up to 3 episodes or movies simultaneously for 24 hours.",
+                messageOverride = "Watch 1 ad to download 3 at once (24h).",
                 ctaLabelOverride = "Unlock 3x Downloads",
-                subtitleOverride = "Sandboxed view • 3x downloads for 24h after unlock",
+                subtitleOverride = "Unlocks for 24h",
                 grantGlobalPass = false
             )
         }
@@ -2179,7 +2219,7 @@ private fun DownloadsEmptyState(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Downloaded movies, series, and anime episodes will appear here for offline viewing.",
+                text = "Your offline downloads appear here.",
                 color = LightGreyText.copy(alpha = 0.78f),
                 fontSize = 13.sp,
                 fontFamily = MazzardFontFamily,

@@ -426,42 +426,31 @@ fun LanguageCatalogFilterHeader(
             .padding(bottom = 8.dp)
             .testTag("language_catalog_header_${tab.name.lowercase()}")
     ) {
-        // Row 1: Movie | TV/Series | Anime
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Row 1: Movie | TV/Series | Anime (draggable glass pill selector)
+        val selectedMediaIndex = mediaTypes.indexOf(filter.mediaType).coerceAtLeast(0)
+        MaQiSegmentedControl(
+            options = mediaTypes,
+            selectedIndex = selectedMediaIndex,
+            onSelect = { idx ->
+                val chosen = mediaTypes.getOrNull(idx) ?: return@MaQiSegmentedControl
+                if (chosen != filter.mediaType) {
+                    onFilterChange(filter.copy(mediaType = chosen))
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
-        ) {
-            mediaTypes.forEach { type ->
-                val isSelected = filter.mediaType == type
-                Text(
-                    text = type,
-                    color = if (isSelected) PureWhite else Color(0xFF8A8E9B),
-                    fontSize = 14.5.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    fontFamily = PlusJakartaSansFontFamily,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable {
-                            if (!isSelected) {
-                                triggerHaptic()
-                                onFilterChange(filter.copy(mediaType = type))
-                            }
-                        }
-                        .padding(vertical = 4.dp)
-                        .testTag("lang_subtab_${tab.name.lowercase()}_${type.lowercase().replace("/", "_")}")
-                )
-            }
-        }
+                .testTag("lang_subtabs_${tab.name.lowercase()}")
+        )
 
         // Row 2: Genre v | Country v | Year v (+ Reset chip when active)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .maqiFadingEdge(left = 8.dp, right = 18.dp)
         ) {
             item(key = "filter_genre") {
                 FilterDropdownPill(

@@ -11,7 +11,7 @@ object AppShareConfig {
     var appDownloadLink: String = "https://maqiii.web.app/download"
     var shareMessageTemplate: String =
         "🎬 Movies, Series & Anime — Free on MaQi!\nFind something great to watch anytime.\nDownload MaQi Now: {url}"
-    var telegramUrl: String = "https://t.me/maqi_anime"
+    var telegramUrl: String = "https://t.me/maQigc"
     var instagramUrl: String = ""
     var supportUrl: String = ""
 

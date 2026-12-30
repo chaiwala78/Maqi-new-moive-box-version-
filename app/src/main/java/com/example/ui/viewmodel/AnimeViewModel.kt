@@ -1727,7 +1727,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 Loge("AnimeViewModel", "Error refreshing see all list for $title", e)
                 if (_seeAllItems.value.isEmpty()) {
-                    _seeAllError.value = "Unable to load '$title'. Check your internet connection and try again."
+                    _seeAllError.value = "Couldn't load '$title'. Tap Retry."
                 }
             } finally {
                 _isSeeAllRefreshing.value = false
@@ -2021,7 +2021,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                                 hasMore = mappedItems.size >= 20,
                                 isLoading = false,
                                 isLoadingMore = false,
-                                errorMessage = if (mappedItems.isEmpty() && shelves.isEmpty()) "No Castle ${tab.label} titles found." else null
+                                errorMessage = if (mappedItems.isEmpty() && shelves.isEmpty()) "No Kuro ${tab.label} titles found." else null
                             )
                         }
                     } else {
@@ -2765,7 +2765,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 if (sourceMode == com.example.data.castle.ContentSourceMode.CASTLE) {
                     val castleLoaded = loadAndApplyCastleAnimeCatalog()
                     if (!castleLoaded) {
-                        _animeError.value = "Castle Anime catalog unavailable. Check connection or switch source."
+                        _animeError.value = "Kuro Anime unavailable."
                     }
                     return@launch
                 }
@@ -2917,10 +2917,10 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (sourceMode == com.example.data.castle.ContentSourceMode.AUTO) {
                     val backupLoaded = loadAndApplyCastleAnimeCatalog()
                     if (!backupLoaded && _trendingAnime.value.isEmpty()) {
-                        _animeError.value = "Unable to load Anime catalog. Check your connection and tap Retry."
+                        _animeError.value = "Couldn't load Anime. Tap Retry."
                     }
                 } else if (_trendingAnime.value.isEmpty()) {
-                    _animeError.value = "Unable to load Anime catalog. Check your connection and tap Retry."
+                    _animeError.value = "Couldn't load Anime. Tap Retry."
                 }
                 _tmdbAnimeList.value = emptyList()
             } catch (e: Exception) {
@@ -2994,7 +2994,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                 if (com.example.data.castle.ContentSourceManager.mode.value == com.example.data.castle.ContentSourceMode.CASTLE) {
                     val castleOk = loadAndApplyCastleAnimeCatalog()
                     if (!castleOk && _trendingAnime.value.isEmpty() && _animeCategories.value.isEmpty()) {
-                        _animeError.value = "Castle Anime catalog unavailable. Check connection or switch source."
+                        _animeError.value = "Kuro Anime unavailable."
                     }
                 } else {
                     com.example.data.moviebox.MovieBoxClient.ensureGuestSession(forceRefresh = true)
@@ -3634,7 +3634,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     val castleMapped = runCastleSearch()
                     if (castleMapped == null) {
                         _searchResults.value = emptyList()
-                        _searchError.value = "Castle search failed for '$query'. Check your connection."
+                        _searchError.value = "Kuro search failed for '$query'. Check your connection."
                     } else {
                         _searchResults.value = castleMapped
                         _searchError.value = null
@@ -3739,7 +3739,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     if (castleFeed != null) {
                         applyHomeFeedState(castleFeed, null)
                     } else {
-                        _homeError.value = "Castle Home catalog unavailable. Check connection or switch source."
+                        _homeError.value = "Kuro Home unavailable."
                     }
                     return@launch
                 }
@@ -3880,7 +3880,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 Loge("AnimeViewModel", "Error loading home screen data", e)
                 if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
-                    _homeError.value = "Network error: Unable to load movies and shows. Tap to retry."
+                    _homeError.value = "Network error. Tap Retry."
                 }
             } finally {
                 _isLoadingHome.value = false
@@ -4043,7 +4043,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
                     if (castleFeed != null) {
                         applyHomeFeedState(castleFeed, null)
                     } else if (_homeCategories.value.isEmpty() && _trendingHome.value.isEmpty()) {
-                        _homeError.value = "Castle Home catalog unavailable. Check connection or switch source."
+                        _homeError.value = "Kuro Home unavailable."
                     }
                     return@launch
                 }
@@ -4179,7 +4179,7 @@ class AnimeViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 Loge("AnimeViewModel", "Error during manual home refresh", e)
                 if (_trendingHome.value.isEmpty() && _homeCategories.value.isEmpty()) {
-                    _homeError.value = "Failed to refresh content. Check your network connection."
+                    _homeError.value = "Refresh failed. Check connection."
                 }
             } finally {
                 _isRefreshingHome.value = false

@@ -14,10 +14,18 @@ interface WorkerFleetTarget {
   label: string;
   role: string;
   host: string;
+  healthPath?: string;
   kvNamespace?: "ANIME_KV" | "maqi-appdata" | "maqi-v2-state";
 }
 
 const WORKER_FLEET: WorkerFleetTarget[] = [
+  {
+    id: "maqi-config",
+    label: "Static Config CDN",
+    role: "Public config.json edge assets (0 Firestore reads)",
+    host: "maqi-config.jojo219884.workers.dev",
+    healthPath: "/config.json",
+  },
   {
     id: "maqi-moviebox",
     label: "MovieBox Edge Relay",
@@ -119,9 +127,10 @@ function buildSignedWorkerHeaders(secret: string, pathname = "/health"): Record<
 
 async function pingWorkerTarget(target: WorkerFleetTarget, secret: string) {
   const started = Date.now();
+  const checkPath = target.healthPath || "/health";
   try {
-    const res = await httpsRequest(new URL(`https://${target.host}/health`), {
-      headers: buildSignedWorkerHeaders(secret, "/health"),
+    const res = await httpsRequest(new URL(`https://${target.host}${checkPath}`), {
+      headers: buildSignedWorkerHeaders(secret, checkPath),
       timeoutMs: 6000,
     });
     const latencyMs = Date.now() - started;

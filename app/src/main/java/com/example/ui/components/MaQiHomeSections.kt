@@ -75,7 +75,7 @@ fun HomeHeroTextTabBar(
         if (isCastleMode) {
             listOf(HomeCategoryTab.ALL, HomeCategoryTab.MOVIES, HomeCategoryTab.SERIES)
         } else {
-            HomeCategoryTab.entries
+            HomeCategoryTab.entries.filter { it != HomeCategoryTab.SHORT_TV }
         }
     }
     val clampedAlpha = backdropAlpha.coerceIn(0f, 1f)
@@ -87,14 +87,17 @@ fun HomeHeroTextTabBar(
         }
     }
 
+    val topAlpha = if (!isFloatingOverHero) 1f else (0.48f + 0.52f * clampedAlpha).coerceIn(0f, 1f)
+    val bottomAlpha = if (!isFloatingOverHero) 1f else clampedAlpha
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF07070B).copy(alpha = (0.48f + 0.44f * clampedAlpha).coerceAtMost(0.92f)),
-                        Color(0xFF07070B).copy(alpha = 0.88f * clampedAlpha)
+                        Color(0xFF000000).copy(alpha = topAlpha),
+                        Color(0xFF000000).copy(alpha = bottomAlpha)
                     )
                 )
             )
@@ -163,6 +166,18 @@ fun HomeHeroTextTabBar(
     }
 }
 
+private val MUST_WATCH_FOR_REGEX = Regex("^Must\\s+Watch\\s+(?:Anime|Movies|Series|Shows|Titles)?\\s*For\\s+(.+)$", RegexOption.IGNORE_CASE)
+
+private fun formatShelfDisplayTitle(raw: String): String {
+    val trimmed = raw.trim()
+    val match = MUST_WATCH_FOR_REGEX.matchEntire(trimmed)
+    if (match != null) {
+        val target = match.groupValues[1].trim()
+        if (target.isNotBlank()) return "Like $target"
+    }
+    return trimmed
+}
+
 /**
  * Clean MovieBox-style section header: crisp bold white title + optional "All >" on the right.
  */
@@ -172,6 +187,7 @@ private fun MovieBoxSectionHeader(
     showAllButton: Boolean = true,
     onAllClick: () -> Unit = {}
 ) {
+    val displayTitle = remember(title) { formatShelfDisplayTitle(title) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -179,15 +195,18 @@ private fun MovieBoxSectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
+        MaQiAutoResizeText(
+            text = displayTitle,
+            fontSizeRange = MaQiFontSizeRange(min = 13.5.sp, max = 17.sp, step = 0.5.sp),
             color = PureWhite,
-            fontSize = 17.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = PlusJakartaSansFontFamily,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
         )
 
         if (showAllButton) {
@@ -207,7 +226,7 @@ private fun MovieBoxSectionHeader(
                 )
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowRight,
-                    contentDescription = "See all $title",
+                    contentDescription = "See all $displayTitle",
                     tint = Color(0xFF8C90A0),
                     modifier = Modifier.size(16.dp)
                 )
@@ -229,6 +248,7 @@ fun MovieBoxCleanShelfRow(
     onAnimeClick: (Int) -> Unit,
     onSeeAllClick: (String, List<Anime>) -> Unit,
     showAllButton: Boolean = true,
+    useNetflixTop10: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
@@ -237,6 +257,7 @@ fun MovieBoxCleanShelfRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .maqiRevealOnAppear(key = "mb_shelf_$title", slideOffset = 10.dp)
             .padding(vertical = 13.dp)
             .testTag("mb_clean_shelf_${title.lowercase().replace(" ", "_")}")
     ) {
@@ -251,19 +272,42 @@ fun MovieBoxCleanShelfRow(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(
-                items = items.take(15),
-                key = { "${title}_${it.id}" }
-            ) { anime ->
-                MovieBoxCleanPosterCard(
-                    anime = anime,
-                    onClick = { onAnimeClick(anime.id) }
-                )
+        if (useNetflixTop10) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .maqiFadingEdge(left = 10.dp, right = 18.dp)
+            ) {
+                itemsIndexed(
+                    items = items.take(10),
+                    key = { idx, item -> "top10_${title}_${idx}_${item.id}" }
+                ) { index, anime ->
+                    NetflixRankingCard(
+                        index = index,
+                        anime = anime,
+                        onAnimeClick = onAnimeClick
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .maqiFadingEdge(left = 10.dp, right = 18.dp)
+            ) {
+                items(
+                    items = items.take(15),
+                    key = { "${title}_${it.id}" }
+                ) { anime ->
+                    MovieBoxCleanPosterCard(
+                        anime = anime,
+                        onClick = { onAnimeClick(anime.id) }
+                    )
+                }
             }
         }
     }
@@ -570,17 +614,17 @@ fun TabbedRankedShelfSection(
         LazyRow(
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             itemsIndexed(
-                items = activeItems.take(15),
+                items = activeItems.take(10),
                 key = { idx, item -> "${sectionTitle}_${selectedTab}_${idx}_${item.id}" }
             ) { index, anime ->
-                RankedPosterCard(
-                    rank = index + 1,
+                NetflixRankingCard(
+                    index = index,
                     anime = anime,
-                    onClick = { onAnimeClick(anime.id) }
+                    onAnimeClick = onAnimeClick
                 )
             }
         }
@@ -714,7 +758,6 @@ fun HomeCategoriesQuickStrip(
             QuickCategoryItem("Hindi Dub", Color(0xFF1D4A49), HomeCategoryTab.HINDI),
             QuickCategoryItem("Tamil", Color(0xFF4F3E1E), HomeCategoryTab.TAMIL),
             QuickCategoryItem("Telugu", Color(0xFF582538), HomeCategoryTab.TELUGU),
-            QuickCategoryItem("ShortTV", Color(0xFF3E265B), HomeCategoryTab.SHORT_TV),
             QuickCategoryItem("Kids", Color(0xFF28475C), HomeCategoryTab.KIDS),
             QuickCategoryItem("Comedy", Color(0xFF1E4832), null),
             QuickCategoryItem("Punjabi", Color(0xFF493D1A), null),

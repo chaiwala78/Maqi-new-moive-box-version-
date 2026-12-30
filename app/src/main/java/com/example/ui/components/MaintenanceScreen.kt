@@ -150,7 +150,7 @@ fun MaintenanceScreen(
                 ) {
                     Text(
                         text = message.ifBlank {
-                            "We are currently performing scheduled maintenance to improve your experience. We will be back online shortly."
+                            "Under maintenance. Back shortly."
                         },
                         color = Color(0xFF94A3B8),
                         fontSize = 13.5.sp,

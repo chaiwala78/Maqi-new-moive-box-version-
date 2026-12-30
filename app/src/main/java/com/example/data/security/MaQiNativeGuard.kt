@@ -42,6 +42,12 @@ internal object MaQiNativeGuard {
     @JvmStatic
     private external fun nativeGetEdgeVaultSalt(): String
 
+    @JvmStatic
+    private external fun nativeGetCastleMobSuffix(): String
+
+    @JvmStatic
+    private external fun nativeGetCastleTvSuffix(): String
+
     fun isNativeLoaded(): Boolean = loaded
 
     fun verifyIntegrity(context: Context): Int {
@@ -95,6 +101,20 @@ internal object MaQiNativeGuard {
                 append("MaQi"); append("_Vault_")
                 append("v2_Edge_"); append("Key_986f")
             }
+        }
+        return ""
+    }
+
+    fun getCastleMobSuffix(): String {
+        if (loaded) {
+            runCatching { return nativeGetCastleMobSuffix() }
+        }
+        return ""
+    }
+
+    fun getCastleTvSuffix(): String {
+        if (loaded) {
+            runCatching { return nativeGetCastleTvSuffix() }
         }
         return ""
     }

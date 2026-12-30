@@ -27,3 +27,7 @@ admin-web/.output/
 .firebase/
 
 .vercel
+.env
+.env.local
+.env.*
+!.env.example

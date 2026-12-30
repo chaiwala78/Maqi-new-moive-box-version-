@@ -522,8 +522,7 @@ object CastleCatalogBridge {
             if (fantasy.isNotEmpty()) put("Fantasy", fantasy.take(18))
             val reality = match("Reality")
             if (reality.isNotEmpty()) put("Reality", reality.take(18))
-            val shortShows = match("Short")
-            if (shortShows.isNotEmpty()) put("Shorts", shortShows.take(18))
+            // Shorts temporarily disconnected — planned for next update
             if (isEmpty() && popularSeries.isNotEmpty()) {
                 put("Web Series", popularSeries.take(18))
             }

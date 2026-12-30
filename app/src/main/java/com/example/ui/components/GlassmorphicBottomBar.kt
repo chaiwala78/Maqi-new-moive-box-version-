@@ -648,6 +648,7 @@ fun GlassmorphicBottomBar(
                         .fillMaxWidth()
                         .height(60.dp)
                         .padding(horizontal = 6.dp)
+                        .maqiTouchLight(color = activeColor, strength = 0.11f, reach = 100.dp)
                         .onSizeChanged { classicBarWidthPx = it.width.toFloat() }
                         .pointerInput(itemsCount) {
                             detectJellyTabGestures(

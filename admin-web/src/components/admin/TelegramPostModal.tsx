@@ -102,10 +102,10 @@ export function TelegramPostModal({
     if (typeof window !== "undefined") {
       return (
         localStorage.getItem("maqi_tg_link") ||
-        "https://t.me/MaQi_Official"
+        "https://t.me/maQigc"
       );
     }
-    return "https://t.me/MaQi_Official";
+    return "https://t.me/maQigc";
   });
   const [hashtags, setHashtags] = useState(HASHTAG_PRESETS[0]);
   const [copiedText, setCopiedText] = useState(false);
